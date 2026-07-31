@@ -7,27 +7,7 @@ from app.segmenters.base import (
     BaseSegmenter,
     RawSegmentation,
 )
-
-
-def polygon_area(
-    polygon: list[list[float]],
-) -> float:
-    if len(polygon) < 3:
-        return 0.0
-
-    area = 0.0
-
-    for index, point in enumerate(polygon):
-        next_point = polygon[
-            (index + 1) % len(polygon)
-        ]
-
-        area += (
-            point[0] * next_point[1]
-            - next_point[0] * point[1]
-        )
-
-    return abs(area) / 2.0
+from app.vision.polygons import polygon_area
 
 
 class MockSegmenter(BaseSegmenter):
