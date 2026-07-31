@@ -1,5 +1,6 @@
 from app.segmenters.base import BaseSegmenter
 from app.segmenters.mock import MockSegmenter
+from app.segmenters.sam2 import Sam2Segmenter
 
 
 class SegmenterNotAvailableError(RuntimeError):
@@ -23,10 +24,12 @@ def get_segmenter(
         "sam2",
         "sam-2",
         "sam2_hiera_tiny",
+        "sam2-hiera-tiny",
+        "facebook/sam2-hiera-tiny",
     }:
-        raise SegmenterNotAvailableError(
-            f"Segmenter '{segmenter_name}' is reserved "
-            "for Sprint 9 Build 2."
+        return Sam2Segmenter(
+            device=device,
+            model_id="facebook/sam2-hiera-tiny",
         )
 
     raise SegmenterNotAvailableError(

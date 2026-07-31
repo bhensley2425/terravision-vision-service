@@ -14,6 +14,14 @@ from app.vision.masks import (
     mask_to_polygon,
     normalize_binary_mask,
 )
+from app.vision.spatial import (
+    add_spatial_metadata,
+    normalized_bbox_to_geographic,
+    normalized_point_to_geographic,
+    polygon_perimeter_metres,
+    validate_geo_bounds,
+    validate_metres_per_pixel,
+)
 from app.vision.polygons import (
     Polygon,
     clamp_normalized_polygon,
@@ -48,4 +56,10 @@ __all__ = [
     "remove_collinear_points",
     "remove_duplicate_points",
     "validate_polygon",
+    "add_spatial_metadata",
+    "normalized_bbox_to_geographic",
+    "normalized_point_to_geographic",
+    "polygon_perimeter_metres",
+    "validate_geo_bounds",
+    "validate_metres_per_pixel",
 ]

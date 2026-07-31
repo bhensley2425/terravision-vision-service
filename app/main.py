@@ -43,6 +43,7 @@ from app.segmenters import (
     get_segmenter,
 )
 from app.vision.geometry import analyze_polygon
+from app.vision.spatial import add_spatial_metadata
 
 
 logger = logging.getLogger("terravision.vision")
@@ -439,6 +440,32 @@ def detect(
                 "vertex_count": 0,
             }
         )
+
+        if geometry_polygon:
+            geometry_metadata = add_spatial_metadata(
+                geometry_metadata,
+                geometry_polygon,
+                image_width=processed.original_width,
+                image_height=processed.original_height,
+                metres_per_pixel_x=(
+                    payload.metres_per_pixel_x
+                ),
+                metres_per_pixel_y=(
+                    payload.metres_per_pixel_y
+                ),
+                bounds_west=(
+                    payload.image_bounds_west
+                ),
+                bounds_south=(
+                    payload.image_bounds_south
+                ),
+                bounds_east=(
+                    payload.image_bounds_east
+                ),
+                bounds_north=(
+                    payload.image_bounds_north
+                ),
+            )
 
         geometry_metadata["source"] = (
             "segmentation_mask"

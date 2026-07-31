@@ -59,6 +59,25 @@ class DetectRequest(BaseModel):
 
         return cleaned
 
+    metres_per_pixel_x: float | None = Field(
+        default=None,
+        gt=0.0,
+        description=(
+            "Horizontal ground resolution in metres per image pixel."
+        ),
+    )
+    metres_per_pixel_y: float | None = Field(
+        default=None,
+        gt=0.0,
+        description=(
+            "Vertical ground resolution in metres per image pixel."
+        ),
+    )
+    image_bounds_west: float | None = None
+    image_bounds_south: float | None = None
+    image_bounds_east: float | None = None
+    image_bounds_north: float | None = None
+
 
 class ImageInfo(BaseModel):
     original_width: int
