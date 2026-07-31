@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -141,4 +141,200 @@ class DetectResponse(BaseModel):
         Any,
     ] = Field(default_factory=dict)
     processing_time_ms: float
+    warnings: list[str] = Field(default_factory=list)
+
+# === Roof Intelligence Models ===
+
+
+class RoofPolygon(BaseModel):
+    """Overall roof footprint represented in image-pixel coordinates."""
+
+    polygon: list[list[float]] = Field(
+        default_factory=list,
+        description=(
+            "Closed or open polygon coordinate ring represented as "
+            "[[x, y], ...] in image-pixel coordinates."
+        ),
+    )
+    area_m2: float | None = Field(
+        default=None,
+        ge=0.0,
+        description="Estimated roof footprint area in square metres.",
+    )
+    confidence: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Confidence in the roof footprint geometry.",
+    )
+
+
+class RoofPlane(BaseModel):
+    """One independently reasoned planar roof surface."""
+
+    id: str = Field(
+        ...,
+        min_length=1,
+        description="Stable identifier for this roof plane.",
+    )
+    polygon: list[list[float]] = Field(
+        default_factory=list,
+        description=(
+            "Roof-plane polygon represented as [[x, y], ...] "
+            "in image-pixel coordinates."
+        ),
+    )
+    area_m2: float | None = Field(
+        default=None,
+        ge=0.0,
+        description="Total roof-plane area in square metres.",
+    )
+    usable_area_m2: float | None = Field(
+        default=None,
+        ge=0.0,
+        description=(
+            "Area remaining after setbacks, obstructions and other exclusions."
+        ),
+    )
+    slope_degrees: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=90.0,
+        description="Estimated roof-plane slope in degrees.",
+    )
+    azimuth_degrees: float | None = Field(
+        default=None,
+        ge=0.0,
+        lt=360.0,
+        description="Clockwise roof-plane azimuth from true north.",
+    )
+    obstruction_overlap_m2: float | None = Field(
+        default=None,
+        ge=0.0,
+        description="Area of this plane overlapped by detected obstructions.",
+    )
+    confidence: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Confidence in the roof-plane interpretation.",
+    )
+
+
+class RoofEdge(BaseModel):
+    """A roof-topology line such as a ridge, hip, valley or eave."""
+
+    type: Literal[
+        "ridge",
+        "hip",
+        "valley",
+        "eave",
+        "gable",
+        "unknown",
+    ] = Field(
+        ...,
+        description="Semantic classification of the roof edge.",
+    )
+    line: list[list[float]] = Field(
+        default_factory=list,
+        description=(
+            "Polyline represented as [[x, y], ...] "
+            "in image-pixel coordinates."
+        ),
+    )
+    roof_plane_ids: list[str] = Field(
+        default_factory=list,
+        description="Roof planes connected to or bounded by this edge.",
+    )
+    confidence: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Confidence in the edge geometry and classification.",
+    )
+
+
+class RoofStatistics(BaseModel):
+    """Aggregate metric summary for the interpreted roof."""
+
+    total_area_m2: float | None = Field(
+        default=None,
+        ge=0.0,
+        description="Total interpreted roof area in square metres.",
+    )
+    usable_area_m2: float | None = Field(
+        default=None,
+        ge=0.0,
+        description="Total usable roof area in square metres.",
+    )
+    obstruction_overlap_m2: float | None = Field(
+        default=None,
+        ge=0.0,
+        description="Total roof area overlapped by obstructions.",
+    )
+    usable_area_ratio: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Usable roof area divided by total roof area.",
+    )
+
+
+class RoofProvenance(BaseModel):
+    """Traceability metadata for a roof-intelligence result."""
+
+    source: str = Field(
+        ...,
+        min_length=1,
+        description="Primary source used to construct the result.",
+    )
+    method: str = Field(
+        ...,
+        min_length=1,
+        description="Algorithm or derivation method.",
+    )
+    model_id: str | None = Field(
+        default=None,
+        description="Model identifier when an AI model was used.",
+    )
+    model_version: str | None = Field(
+        default=None,
+        description="Version of the model or algorithm.",
+    )
+    contract_version: str = Field(
+        default="roof-intelligence-v1",
+        min_length=1,
+        description="Version of the public roof-intelligence contract.",
+    )
+    generated_at: str = Field(
+        ...,
+        min_length=1,
+        description="UTC ISO-8601 generation timestamp.",
+    )
+
+
+class RoofIntelligence(BaseModel):
+    """Stable contract for TerraVision roof understanding."""
+
+    status: Literal[
+        "not_run",
+        "placeholder",
+        "partial",
+        "complete",
+        "failed",
+    ] = Field(
+        default="not_run",
+        description="Current completeness state of roof intelligence.",
+    )
+    roof_polygon: RoofPolygon | None = None
+    roof_planes: list[RoofPlane] = Field(default_factory=list)
+    roof_edges: list[RoofEdge] = Field(default_factory=list)
+    statistics: RoofStatistics = Field(default_factory=RoofStatistics)
+    confidence: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Overall confidence in the roof interpretation.",
+    )
+    provenance: RoofProvenance | None = None
     warnings: list[str] = Field(default_factory=list)
