@@ -204,6 +204,22 @@ def version(
     }
 
 
+@app.get("/detector/status")
+def detector_status(
+    detector: BaseDetector = Depends(detector_from_request),
+    settings: Settings = Depends(settings_from_request),
+) -> dict:
+    return {
+        "configured_detector": settings.detector,
+        "active_detector": detector.name,
+        "detector_mode": detector.mode,
+        "device": detector.device,
+        "model_loaded": detector.ready(),
+        "model_id": getattr(detector, "model_id", None),
+    }
+
+
+
 @app.post(
     "/detect",
     response_model=DetectResponse,

@@ -235,3 +235,35 @@ def test_prompt_cleanup(
         "water tank",
         "hvac",
     ]
+
+
+def test_detector_status_for_mock(client):
+    response = client.get("/detector/status")
+
+    assert response.status_code == 200
+
+    payload = response.json()
+
+    assert payload == {
+        "configured_detector": "mock",
+        "active_detector": "mock_grounded_sam_v1",
+        "detector_mode": "mock",
+        "device": "cpu",
+        "model_loaded": True,
+        "model_id": None,
+    }
+
+
+def test_detector_status_has_request_id(client):
+    response = client.get(
+        "/detector/status",
+        headers={
+            "X-Request-ID": "detector-status-test",
+        },
+    )
+
+    assert response.status_code == 200
+
+    assert response.headers["X-Request-ID"] == (
+        "detector-status-test"
+    )
