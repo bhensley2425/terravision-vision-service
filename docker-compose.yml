@@ -1,0 +1,10 @@
+services:
+  vision-service:
+    build:
+      context: .
+    container_name: terravision-vision-service
+    ports:
+      - "8001:8001"
+    env_file:
+      - .env
+    restart: unless-stopped
