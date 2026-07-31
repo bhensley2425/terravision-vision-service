@@ -17,7 +17,9 @@ from typing import Any
 import math
 
 from app.models import (
+    RoofEdge,
     RoofIntelligence,
+    RoofPlane,
     RoofPolygon,
     RoofProvenance,
     RoofStatistics,
@@ -273,6 +275,126 @@ def _select_roof_candidate(
     return detection, polygon, source
 
 
+def _build_single_roof_plane(
+    *,
+    polygon: list[list[float]],
+    total_area_m2: float | None,
+    usable_area_m2: float | None,
+    obstruction_overlap_m2: float | None,
+    confidence: float | None,
+) -> RoofPlane | None:
+    """Create the first provisional roof plane.
+
+    Until true roof-plane separation exists, the accepted roof boundary is
+    represented as one plane. Slope and azimuth remain unknown.
+    """
+
+    if len(polygon) < 3:
+        return None
+
+    return RoofPlane(
+        id="roof-plane-1",
+        polygon=[
+            [float(point[0]), float(point[1])]
+            for point in polygon
+        ],
+        area_m2=total_area_m2,
+        usable_area_m2=usable_area_m2,
+        slope_degrees=None,
+        azimuth_degrees=None,
+        obstruction_overlap_m2=obstruction_overlap_m2,
+        confidence=confidence,
+    )
+
+
+def _build_eave_edges(
+    *,
+    polygon: list[list[float]],
+    confidence: float | None,
+) -> list[RoofEdge]:
+    """Represent each roof-boundary segment as a provisional eave."""
+
+    if len(polygon) < 3:
+        return []
+
+    edges: list[RoofEdge] = []
+
+    for index, point in enumerate(polygon):
+        next_point = polygon[
+            (index + 1) % len(polygon)
+        ]
+
+        edges.append(
+            RoofEdge(
+                type="eave",
+                line=[
+                    [
+                        float(point[0]),
+                        float(point[1]),
+                    ],
+                    [
+                        float(next_point[0]),
+                        float(next_point[1]),
+                    ],
+                ],
+                roof_plane_ids=["roof-plane-1"],
+                confidence=confidence,
+            )
+        )
+
+    return edges
+
+
+def _populate_initial_roof_topology(
+    result: RoofIntelligence,
+) -> RoofIntelligence:
+    """Populate one provisional plane and roof-boundary eaves."""
+
+    if result.roof_polygon is None:
+        return result
+
+    polygon = result.roof_polygon.polygon
+
+    plane = _build_single_roof_plane(
+        polygon=polygon,
+        total_area_m2=(
+            result.statistics.total_area_m2
+        ),
+        usable_area_m2=(
+            result.statistics.usable_area_m2
+        ),
+        obstruction_overlap_m2=(
+            result.statistics.obstruction_overlap_m2
+        ),
+        confidence=result.confidence,
+    )
+
+    result.roof_planes = (
+        [plane]
+        if plane is not None
+        else []
+    )
+
+    result.roof_edges = _build_eave_edges(
+        polygon=polygon,
+        confidence=result.confidence,
+    )
+
+    if result.roof_planes:
+        result.warnings.append(
+            "The roof boundary is currently represented as one "
+            "provisional roof plane."
+        )
+
+    if result.roof_edges:
+        result.warnings.append(
+            "Roof-boundary segments are provisionally classified "
+            "as eaves. Ridge, hip and valley reasoning has not run."
+        )
+
+    return result
+
+
 def build_empty_roof_intelligence() -> RoofIntelligence:
     return RoofIntelligence(
         status="not_run",
@@ -468,7 +590,7 @@ def build_roof_intelligence(
     total_area_m2 = result.statistics.total_area_m2
 
     if total_area_m2 is None:
-        return result
+        return _populate_initial_roof_topology(result)
 
     obstruction_areas: list[float] = []
 
@@ -531,4 +653,4 @@ def build_roof_intelligence(
             "No accepted obstruction contained a valid metric area."
         )
 
-    return result
+    return _populate_initial_roof_topology(result)

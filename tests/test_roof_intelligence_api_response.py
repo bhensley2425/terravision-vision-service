@@ -27,8 +27,27 @@ def test_detect_returns_provisional_roof_polygon_without_scale(
     assert len(roof["roof_polygon"]["polygon"]) == 4
     assert roof["roof_polygon"]["confidence"] == 0.20
     assert roof["confidence"] == 0.20
-    assert roof["roof_planes"] == []
-    assert roof["roof_edges"] == []
+    assert len(roof["roof_planes"]) == 1
+
+    plane = roof["roof_planes"][0]
+
+    assert plane["id"] == "roof-plane-1"
+    assert plane["area_m2"] is None
+    assert plane["usable_area_m2"] is None
+    assert plane["slope_degrees"] is None
+    assert plane["azimuth_degrees"] is None
+
+    assert len(roof["roof_edges"]) == 4
+
+    assert all(
+        edge["type"] == "eave"
+        for edge in roof["roof_edges"]
+    )
+
+    assert all(
+        edge["roof_plane_ids"] == ["roof-plane-1"]
+        for edge in roof["roof_edges"]
+    )
     assert (
         roof["provenance"]["method"]
         == "image_extent_placeholder"
