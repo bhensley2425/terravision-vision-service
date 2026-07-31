@@ -1,15 +1,18 @@
 """Roof-intelligence result builders.
 
-Build 1 established the stable domain contract.
-Build 2 exposed that contract through the detection API.
-Build 3 introduces a provisional image-derived roof polygon.
+Build 1 established the stable roof-intelligence domain contract.
+Build 2 exposed the contract through the detection API.
+Build 3 introduced a provisional image-derived roof polygon.
+Build 4 adds vision-derived obstruction-area intelligence.
 
-The provisional polygon is not an AI-detected roof boundary. It exists to
-validate the complete roof-intelligence data flow before real roof detection
-is introduced.
+The roof polygon remains provisional. Obstruction measurements are derived
+from accepted detector or segmentation geometry when metric spatial scaling
+is available.
 """
 
+from collections.abc import Sequence
 from datetime import datetime, timezone
+from typing import Any
 import math
 
 from app.models import (
@@ -25,10 +28,34 @@ PROVISIONAL_ROOF_MARGIN_RATIO = 0.10
 PROVISIONAL_ROOF_CONFIDENCE = 0.20
 
 
+OBSTRUCTION_LABELS = {
+    "water tank",
+    "rooftop water tank",
+    "hvac",
+    "hvac equipment",
+    "air conditioning unit",
+    "outdoor air conditioning unit",
+    "skylight",
+    "roof vent",
+    "vent",
+    "tree",
+    "lift room",
+    "rooftop structure",
+    "solar water heater",
+    "satellite dish",
+}
+
+
 def _generated_at() -> str:
     """Return a timezone-aware UTC generation timestamp."""
 
     return datetime.now(timezone.utc).isoformat()
+
+
+def _normalise_label(label: str) -> str:
+    return " ".join(
+        label.strip().lower().replace("_", " ").split()
+    )
 
 
 def _valid_image_dimensions(
@@ -54,6 +81,43 @@ def _valid_spatial_scale(
         and metres_per_pixel_x > 0.0
         and metres_per_pixel_y > 0.0
     )
+
+
+def _is_obstruction_detection(detection: Any) -> bool:
+    label = _normalise_label(
+        str(getattr(detection, "label", ""))
+    )
+
+    return label in OBSTRUCTION_LABELS
+
+
+def _metric_detection_area(detection: Any) -> float | None:
+    geometry = getattr(
+        detection,
+        "geometry_metadata",
+        None,
+    )
+
+    if not isinstance(geometry, dict):
+        return None
+
+    if geometry.get("valid") is False:
+        return None
+
+    value = geometry.get("area_square_metres")
+
+    if value is None:
+        return None
+
+    try:
+        area = float(value)
+    except (TypeError, ValueError):
+        return None
+
+    if not math.isfinite(area) or area <= 0.0:
+        return None
+
+    return area
 
 
 def build_empty_roof_intelligence() -> RoofIntelligence:
@@ -86,12 +150,7 @@ def build_initial_roof_intelligence(
     metres_per_pixel_x: float | None = None,
     metres_per_pixel_y: float | None = None,
 ) -> RoofIntelligence:
-    """Build the first provisional roof-intelligence result.
-
-    The polygon is an inset rectangle derived from the processed image
-    dimensions. It is deliberately marked as a placeholder and must not be
-    interpreted as an AI-detected roof boundary.
-    """
+    """Build the provisional image-extent roof polygon."""
 
     if not _valid_image_dimensions(
         image_width,
@@ -182,3 +241,109 @@ def build_initial_roof_intelligence(
         ),
         warnings=warnings,
     )
+
+
+def build_roof_intelligence(
+    *,
+    image_width: int,
+    image_height: int,
+    detections: Sequence[Any],
+    metres_per_pixel_x: float | None = None,
+    metres_per_pixel_y: float | None = None,
+) -> RoofIntelligence:
+    """Combine provisional roof geometry with detected obstructions.
+
+    Obstruction area is currently the summed metric area of accepted
+    obstruction detections. Polygon clipping, overlap de-duplication and
+    exact intersection with a detected roof boundary will be added in later
+    builds.
+    """
+
+    result = build_initial_roof_intelligence(
+        image_width=image_width,
+        image_height=image_height,
+        metres_per_pixel_x=metres_per_pixel_x,
+        metres_per_pixel_y=metres_per_pixel_y,
+    )
+
+    total_area_m2 = result.statistics.total_area_m2
+
+    if result.status == "failed":
+        return result
+
+    if total_area_m2 is None:
+        return result
+
+    obstruction_areas: list[float] = []
+
+    for detection in detections:
+        if not _is_obstruction_detection(detection):
+            continue
+
+        area = _metric_detection_area(detection)
+
+        if area is not None:
+            obstruction_areas.append(area)
+
+    raw_obstruction_area = sum(obstruction_areas)
+
+    # Prevent invalid negative usable area while the roof remains provisional.
+    obstruction_overlap_m2 = min(
+        raw_obstruction_area,
+        total_area_m2,
+    )
+
+    usable_area_m2 = max(
+        total_area_m2 - obstruction_overlap_m2,
+        0.0,
+    )
+
+    usable_area_ratio = (
+        usable_area_m2 / total_area_m2
+        if total_area_m2 > 0.0
+        else None
+    )
+
+    result.status = "partial"
+    result.statistics = RoofStatistics(
+        total_area_m2=round(total_area_m2, 4),
+        usable_area_m2=round(usable_area_m2, 4),
+        obstruction_overlap_m2=round(
+            obstruction_overlap_m2,
+            4,
+        ),
+        usable_area_ratio=(
+            round(usable_area_ratio, 6)
+            if usable_area_ratio is not None
+            else None
+        ),
+    )
+    result.provenance = RoofProvenance(
+        source="terravision-vision-service",
+        method=(
+            "image_extent_with_detected_obstruction_areas"
+        ),
+        model_id=None,
+        model_version=None,
+        contract_version=(
+            ROOF_INTELLIGENCE_CONTRACT_VERSION
+        ),
+        generated_at=_generated_at(),
+    )
+
+    result.warnings = [
+        "Roof boundary remains an image-extent placeholder.",
+        (
+            "Obstruction area is derived from accepted vision geometry. "
+            "Polygon clipping and overlapping-detection de-duplication "
+            "have not yet been applied."
+        ),
+    ]
+
+    if not obstruction_areas:
+        result.warnings.append(
+            "No accepted obstruction detection contained a valid "
+            "metric geometry area."
+        )
+
+    return result

@@ -1,7 +1,7 @@
 import pytest
 
 
-def test_detect_returns_provisional_roof_polygon(
+def test_detect_returns_provisional_roof_polygon_without_scale(
     client,
     sample_image_base64,
 ) -> None:
@@ -38,14 +38,26 @@ def test_detect_returns_provisional_roof_polygon(
     height = image["processed_height"]
 
     assert roof["roof_polygon"]["polygon"] == [
-        [pytest.approx(width * 0.10), pytest.approx(height * 0.10)],
-        [pytest.approx(width * 0.90), pytest.approx(height * 0.10)],
-        [pytest.approx(width * 0.90), pytest.approx(height * 0.90)],
-        [pytest.approx(width * 0.10), pytest.approx(height * 0.90)],
+        [
+            pytest.approx(width * 0.10),
+            pytest.approx(height * 0.10),
+        ],
+        [
+            pytest.approx(width * 0.90),
+            pytest.approx(height * 0.10),
+        ],
+        [
+            pytest.approx(width * 0.90),
+            pytest.approx(height * 0.90),
+        ],
+        [
+            pytest.approx(width * 0.10),
+            pytest.approx(height * 0.90),
+        ],
     ]
 
 
-def test_detect_returns_metric_roof_area_when_scale_exists(
+def test_detect_returns_obstruction_metrics_with_scale(
     client,
     sample_image_base64,
 ) -> None:
@@ -68,7 +80,7 @@ def test_detect_returns_metric_roof_area_when_scale_exists(
     roof = payload["roof_intelligence"]
     image = payload["image"]
 
-    expected_area = (
+    expected_total_area = (
         image["processed_width"]
         * 0.80
         * 0.10
@@ -77,16 +89,37 @@ def test_detect_returns_metric_roof_area_when_scale_exists(
         * 0.20
     )
 
+    assert roof["status"] == "partial"
+
     assert (
         roof["roof_polygon"]["area_m2"]
-        == pytest.approx(expected_area, abs=0.0001)
+        == pytest.approx(expected_total_area, abs=0.0001)
     )
+
+    statistics = roof["statistics"]
+
     assert (
-        roof["statistics"]["total_area_m2"]
-        == pytest.approx(expected_area, abs=0.0001)
+        statistics["total_area_m2"]
+        == pytest.approx(expected_total_area, abs=0.0001)
     )
-    assert roof["statistics"]["usable_area_m2"] is None
+    assert statistics["obstruction_overlap_m2"] >= 0.0
+    assert statistics["usable_area_m2"] >= 0.0
     assert (
-        roof["statistics"]["obstruction_overlap_m2"]
-        is None
+        statistics["usable_area_m2"]
+        <= statistics["total_area_m2"]
+    )
+    assert 0.0 <= statistics["usable_area_ratio"] <= 1.0
+
+    assert (
+        statistics["usable_area_m2"]
+        == pytest.approx(
+            statistics["total_area_m2"]
+            - statistics["obstruction_overlap_m2"],
+            abs=0.0001,
+        )
+    )
+
+    assert (
+        roof["provenance"]["method"]
+        == "image_extent_with_detected_obstruction_areas"
     )

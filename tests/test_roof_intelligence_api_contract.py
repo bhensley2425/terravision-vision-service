@@ -43,13 +43,13 @@ def test_empty_roof_intelligence_contract_version() -> None:
     )
 
 
-def test_detect_pipeline_populates_initial_roof_intelligence() -> None:
+def test_detect_pipeline_populates_obstruction_intelligence() -> None:
     source = Path("app/main.py").read_text()
 
     assert (
-        "roof_intelligence="
-        "build_initial_roof_intelligence("
+        "roof_intelligence=build_roof_intelligence("
     ) in source
+    assert "detections=detections" in source
     assert (
         "metres_per_pixel_x="
         "payload.metres_per_pixel_x"
