@@ -2,19 +2,18 @@
 
 import argparse
 import base64
-import io
 import json
 import time
 import urllib.error
 import urllib.request
-
-from PIL import Image
+from pathlib import Path
 
 
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Run a controlled Grounding DINO API smoke test."
+            "Run a controlled Grounding DINO roof-intelligence "
+            "API smoke test."
         )
     )
 
@@ -31,24 +30,44 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument(
         "--threshold",
         type=float,
-        default=0.45,
+        default=0.35,
+    )
+
+    parser.add_argument(
+        "--image",
+        type=Path,
+        required=True,
+        help="Path to a real rooftop PNG or JPEG image.",
+    )
+
+    parser.add_argument(
+        "--metres-per-pixel-x",
+        type=float,
+        default=0.10,
+    )
+
+    parser.add_argument(
+        "--metres-per-pixel-y",
+        type=float,
+        default=0.10,
+    )
+
+    parser.add_argument(
+        "--disable-segmentation",
+        action="store_true",
     )
 
     return parser.parse_args()
 
 
-def create_test_image() -> str:
-    image = Image.new(
-        "RGB",
-        (800, 600),
-        "white",
-    )
-
-    buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
+def encode_image(image_path: Path) -> str:
+    if not image_path.exists():
+        raise FileNotFoundError(
+            f"Image not found: {image_path}"
+        )
 
     return base64.b64encode(
-        buffer.getvalue()
+        image_path.read_bytes()
     ).decode("ascii")
 
 
@@ -62,7 +81,9 @@ def send_json_request(
 
     headers = {
         "Accept": "application/json",
-        "X-Request-ID": "grounding-dino-api-smoke-test",
+        "X-Request-ID": (
+            "grounding-dino-roof-intelligence-smoke-test"
+        ),
     }
 
     if payload is not None:
@@ -82,7 +103,7 @@ def send_json_request(
     try:
         with urllib.request.urlopen(
             request,
-            timeout=180,
+            timeout=300,
         ) as response:
             return (
                 response.status,
@@ -92,13 +113,50 @@ def send_json_request(
         body = exc.read().decode("utf-8")
 
         try:
-            payload = json.loads(body)
+            response_payload = json.loads(body)
         except json.JSONDecodeError:
-            payload = {
+            response_payload = {
                 "raw_response": body,
             }
 
-        return exc.code, payload
+        return exc.code, response_payload
+
+
+def print_roof_summary(payload: dict) -> None:
+    roof = payload.get("roof_intelligence") or {}
+    polygon = roof.get("roof_polygon") or {}
+    statistics = roof.get("statistics") or {}
+    provenance = roof.get("provenance") or {}
+
+    detections = payload.get("detections") or []
+
+    print()
+    print("===== ROOF INTELLIGENCE SUMMARY =====")
+    print("Status:", roof.get("status"))
+    print("Confidence:", roof.get("confidence"))
+    print("Polygon vertices:", len(polygon.get("polygon") or []))
+    print("Roof area m2:", polygon.get("area_m2"))
+    print(
+        "Obstruction overlap m2:",
+        statistics.get("obstruction_overlap_m2"),
+    )
+    print(
+        "Usable roof area m2:",
+        statistics.get("usable_area_m2"),
+    )
+    print(
+        "Usable area ratio:",
+        statistics.get("usable_area_ratio"),
+    )
+    print("Provenance method:", provenance.get("method"))
+    print("Warnings:", roof.get("warnings") or [])
+    print(
+        "Detection labels:",
+        [
+            detection.get("label")
+            for detection in detections
+        ],
+    )
 
 
 def main() -> int:
@@ -125,26 +183,30 @@ def main() -> int:
             "The service is not running with "
             "Grounding DINO."
         )
-        print(
-            "Start it using the temporary environment "
-            "override shown in the build instructions."
-        )
         return 1
 
     payload = {
-        "image_base64": create_test_image(),
-        "prompts": [
-            "rooftop water tank",
-            "outdoor air conditioning unit",
-            "glass roof skylight",
-        ],
-        "confidence_threshold": (
-            arguments.threshold
+        "image_base64": encode_image(arguments.image),
+        "prompt_set": "roof_intelligence_v1",
+        "enable_segmentation": (
+            not arguments.disable_segmentation
+        ),
+        "confidence_threshold": arguments.threshold,
+        "metres_per_pixel_x": (
+            arguments.metres_per_pixel_x
+        ),
+        "metres_per_pixel_y": (
+            arguments.metres_per_pixel_y
         ),
     }
 
     print()
-    print("===== RUNNING REAL INFERENCE =====")
+    print("===== RUNNING REAL ROOF INFERENCE =====")
+    print("Image:", arguments.image)
+    print(
+        "Segmentation enabled:",
+        payload["enable_segmentation"],
+    )
 
     started = time.perf_counter()
 
@@ -167,6 +229,8 @@ def main() -> int:
     if detect_code != 200:
         return 1
 
+    print_roof_summary(detect_payload)
+
     status_code, status_payload = send_json_request(
         f"{base_url}/detector/status"
     )
@@ -183,7 +247,7 @@ def main() -> int:
         return 1
 
     print()
-    print("Real detector API smoke test passed.")
+    print("Real roof-intelligence API smoke test passed.")
 
     return 0
 
