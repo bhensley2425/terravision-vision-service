@@ -25,6 +25,12 @@ class Settings(BaseSettings):
         default="INFO",
         alias="VISION_LOG_LEVEL",
     )
+    max_image_size: int = Field(
+        default=1600,
+        ge=256,
+        le=8192,
+        alias="VISION_MAX_IMAGE_SIZE",
+    )
 
     model_config = SettingsConfigDict(
         env_file=".env",
