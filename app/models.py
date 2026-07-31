@@ -10,12 +10,31 @@ class DetectRequest(BaseModel):
         description="Base64 image, optionally including a data URI prefix.",
     )
     prompts: list[str] = Field(default_factory=list)
+    prompt_set: str | None = Field(
+        default=None,
+        description=(
+            "Name of a registered, versioned prompt set. "
+            "Direct prompts take precedence when supplied."
+        ),
+    )
     confidence_threshold: float = Field(
         default=0.25,
         ge=0.0,
         le=1.0,
     )
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("prompt_set")
+    @classmethod
+    def clean_prompt_set(
+        cls,
+        prompt_set: str | None,
+    ) -> str | None:
+        if prompt_set is None:
+            return None
+
+        cleaned = prompt_set.strip().lower()
+        return cleaned or None
 
     @field_validator("prompts")
     @classmethod
@@ -64,5 +83,16 @@ class DetectResponse(BaseModel):
     image: ImageInfo
     detections: list[Detection]
     detection_count: int
+    prompt_metadata: dict[str, Any] = Field(
+        default_factory=dict
+    )
+    quality_statistics: dict[str, Any] = Field(
+        default_factory=dict
+    )
+    rejection_diagnostics: list[
+        dict[str, Any]
+    ] = Field(
+        default_factory=list
+    )
     processing_time_ms: float
     warnings: list[str] = Field(default_factory=list)

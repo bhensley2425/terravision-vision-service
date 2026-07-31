@@ -28,6 +28,15 @@ from app.models import (
     Detection,
     ImageInfo,
 )
+from app.postprocessing import (
+    DetectionFilterConfig,
+    filter_detections,
+)
+from app.prompts import (
+    PromptSetNotFoundError,
+    list_prompt_sets,
+    resolve_prompts,
+)
 
 
 logger = logging.getLogger("terravision.vision")
@@ -204,6 +213,24 @@ def version(
     }
 
 
+@app.get("/prompt-sets")
+def prompt_sets() -> dict:
+    sets = list_prompt_sets()
+
+    return {
+        "prompt_sets": [
+            {
+                **prompt_set.metadata(),
+                "prompts": list(
+                    prompt_set.prompts
+                ),
+            }
+            for prompt_set in sets
+        ],
+        "count": len(sets),
+    }
+
+
 @app.get("/detector/status")
 def detector_status(
     detector: BaseDetector = Depends(detector_from_request),
@@ -247,15 +274,37 @@ def detect(
             "Image was resized before detector inference."
         )
 
+    try:
+        prompt_resolution = resolve_prompts(
+            custom_prompts=payload.prompts,
+            prompt_set_name=payload.prompt_set,
+        )
+    except PromptSetNotFoundError as exc:
+        raise HTTPException(
+            status_code=(
+                status.HTTP_422_UNPROCESSABLE_ENTITY
+            ),
+            detail=str(exc),
+        ) from exc
+
     raw_detections = detector.detect(
         processed.image,
-        payload.prompts,
+        prompt_resolution.prompts,
         payload.confidence_threshold,
+    )
+
+    quality = filter_detections(
+        raw_detections,
+        DetectionFilterConfig(
+            default_confidence_threshold=(
+                payload.confidence_threshold
+            ),
+        ),
     )
 
     detections: list[Detection] = []
 
-    for raw_detection in raw_detections:
+    for raw_detection in quality.accepted:
         bbox_pixels = normalized_bbox_to_pixels(
             raw_detection.bbox_normalized,
             processed.original_width,
@@ -304,7 +353,36 @@ def detect(
                 ],
             },
             "processing_time_ms": processing_time_ms,
+            "prompt_set": (
+                prompt_resolution.metadata.get(
+                    "name"
+                )
+            ),
+            "prompt_version": (
+                prompt_resolution.metadata.get(
+                    "version"
+                )
+            ),
+            "prompt_source": (
+                prompt_resolution.metadata.get(
+                    "source"
+                )
+            ),
+            "raw_detection_count": len(
+                raw_detections
+            ),
+            "accepted_detection_count": len(
+                quality.accepted
+            ),
+            "rejected_detection_count": len(
+                quality.rejected
+            ),
             "detection_count": len(detections),
+            "rejections_by_reason": (
+                quality.statistics[
+                    "rejections_by_reason"
+                ]
+            ),
             "warnings": warnings,
         },
     )
@@ -326,6 +404,13 @@ def detect(
         ),
         detections=detections,
         detection_count=len(detections),
+        prompt_metadata=(
+            prompt_resolution.metadata
+        ),
+        quality_statistics=quality.statistics,
+        rejection_diagnostics=(
+            quality.diagnostics
+        ),
         processing_time_ms=processing_time_ms,
         warnings=warnings,
     )
