@@ -1,3 +1,13 @@
+from app.vision.geometry import (
+    analyze_polygon,
+    classify_shape,
+    distance,
+    orientation_confidence,
+    polygon_aspect_ratio,
+    polygon_fill_ratio,
+    polygon_orientation_degrees,
+    polygon_perimeter,
+)
 from app.vision.masks import (
     largest_connected_component,
     mask_area_normalized,
@@ -18,6 +28,14 @@ from app.vision.polygons import (
 
 __all__ = [
     "Polygon",
+    "analyze_polygon",
+    "classify_shape",
+    "distance",
+    "orientation_confidence",
+    "polygon_aspect_ratio",
+    "polygon_fill_ratio",
+    "polygon_orientation_degrees",
+    "polygon_perimeter",
     "clamp_normalized_polygon",
     "convex_hull",
     "largest_connected_component",

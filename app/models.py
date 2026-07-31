@@ -90,6 +90,10 @@ class Detection(BaseModel):
         str,
         Any,
     ] = Field(default_factory=dict)
+    geometry_metadata: dict[
+        str,
+        Any,
+    ] = Field(default_factory=dict)
 
 
 class DetectResponse(BaseModel):

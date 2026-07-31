@@ -382,3 +382,137 @@ def test_segmenter_status(client):
         "segmentation_enabled_by_default": False,
         "model_id": None,
     }
+
+
+
+def test_detect_returns_polygon_intelligence(
+    client,
+    sample_image_base64,
+):
+    response = client.post(
+        "/detect",
+        headers={
+            "X-API-Key": "test-key",
+        },
+        json={
+            "image_base64": (
+                sample_image_base64
+            ),
+            "prompts": [
+                "water tank",
+            ],
+            "enable_segmentation": True,
+        },
+    )
+
+    assert response.status_code == 200
+
+    payload = response.json()
+    detection = payload[
+        "detections"
+    ][0]
+
+    geometry = detection[
+        "geometry_metadata"
+    ]
+
+    assert geometry["valid"] is True
+    assert geometry["source"] == (
+        "segmentation_mask"
+    )
+
+    assert geometry[
+        "vertex_count"
+    ] == 8
+
+    assert geometry[
+        "area_normalized"
+    ] > 0
+
+    assert geometry[
+        "area_pixels"
+    ] > 0
+
+    assert len(
+        geometry[
+            "centroid_normalized"
+        ]
+    ) == 2
+
+    assert len(
+        geometry[
+            "centroid_pixels"
+        ]
+    ) == 2
+
+    assert len(
+        geometry[
+            "bbox_normalized"
+        ]
+    ) == 4
+
+    assert len(
+        geometry[
+            "convex_hull_normalized"
+        ]
+    ) >= 3
+
+    assert (
+        0.0
+        <= geometry[
+            "dominant_orientation_degrees"
+        ]
+        < 180.0
+    )
+
+    assert (
+        0.0
+        <= geometry[
+            "orientation_confidence"
+        ]
+        <= 1.0
+    )
+
+    assert geometry[
+        "shape_classification"
+    ]
+
+
+def test_detect_geometry_uses_detector_polygon_without_segmentation(
+    client,
+    sample_image_base64,
+):
+    response = client.post(
+        "/detect",
+        headers={
+            "X-API-Key": "test-key",
+        },
+        json={
+            "image_base64": (
+                sample_image_base64
+            ),
+            "prompts": [
+                "water tank",
+            ],
+            "enable_segmentation": False,
+        },
+    )
+
+    assert response.status_code == 200
+
+    detection = response.json()[
+        "detections"
+    ][0]
+
+    geometry = detection[
+        "geometry_metadata"
+    ]
+
+    assert geometry["valid"] is True
+    assert geometry["source"] == (
+        "detector_polygon"
+    )
+
+    assert geometry[
+        "area_normalized"
+    ] == 0.04

@@ -42,6 +42,7 @@ from app.segmenters import (
     SegmenterNotAvailableError,
     get_segmenter,
 )
+from app.vision.geometry import analyze_polygon
 
 
 logger = logging.getLogger("terravision.vision")
@@ -417,6 +418,38 @@ def detect(
             else []
         )
 
+        geometry_polygon = (
+            mask_polygon_normalized
+            or raw_detection.polygon_normalized
+        )
+
+        geometry_metadata = (
+            analyze_polygon(
+                geometry_polygon,
+                image_width=(
+                    processed.original_width
+                ),
+                image_height=(
+                    processed.original_height
+                ),
+            )
+            if geometry_polygon
+            else {
+                "valid": False,
+                "vertex_count": 0,
+            }
+        )
+
+        geometry_metadata["source"] = (
+            "segmentation_mask"
+            if mask_polygon_normalized
+            else (
+                "detector_polygon"
+                if raw_detection.polygon_normalized
+                else "none"
+            )
+        )
+
         detections.append(
             Detection(
                 label=raw_detection.label,
@@ -450,6 +483,9 @@ def detect(
                     segmentation.attributes
                     if segmentation
                     else {}
+                ),
+                geometry_metadata=(
+                    geometry_metadata
                 ),
             )
         )
