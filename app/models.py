@@ -1,0 +1,68 @@
+from typing import Any
+
+from pydantic import BaseModel, Field, field_validator
+
+
+class DetectRequest(BaseModel):
+    image_base64: str = Field(
+        ...,
+        min_length=16,
+        description="Base64 image, optionally including a data URI prefix.",
+    )
+    prompts: list[str] = Field(default_factory=list)
+    confidence_threshold: float = Field(
+        default=0.25,
+        ge=0.0,
+        le=1.0,
+    )
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("prompts")
+    @classmethod
+    def clean_prompts(cls, prompts: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        seen: set[str] = set()
+
+        for value in prompts:
+            prompt = value.strip()
+            key = prompt.lower()
+
+            if prompt and key not in seen:
+                cleaned.append(prompt)
+                seen.add(key)
+
+        return cleaned
+
+
+class ImageInfo(BaseModel):
+    original_width: int
+    original_height: int
+    processed_width: int
+    processed_height: int
+    scale_x: float
+    scale_y: float
+    mode: str = "RGB"
+
+
+class Detection(BaseModel):
+    label: str
+    confidence: float
+    bbox_normalized: list[float]
+    bbox_pixels: list[float]
+    polygon_normalized: list[list[float]] = Field(default_factory=list)
+    polygon_pixels: list[list[float]] = Field(default_factory=list)
+    attributes: dict[str, Any] = Field(default_factory=dict)
+
+
+class DetectResponse(BaseModel):
+    request_id: str
+    service: str
+    version: str
+    detector: str
+    detector_mode: str
+    device: str
+    image: ImageInfo
+    detections: list[Detection]
+    detection_count: int
+    processing_time_ms: float
+    warnings: list[str] = Field(default_factory=list)

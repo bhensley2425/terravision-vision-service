@@ -1,35 +1,315 @@
+import logging
 import platform
+import time
+import uuid
+from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi.responses import JSONResponse
 
-from app.config import get_settings
-
-
-settings = get_settings()
-
-app = FastAPI(
-    title="TerraVision Vision Service",
-    version=settings.version,
+from app.config import Settings, get_settings
+from app.detectors.base import BaseDetector
+from app.detectors.registry import (
+    DetectorNotAvailableError,
+    get_detector,
+)
+from app.geometry import (
+    normalized_bbox_to_pixels,
+    normalized_polygon_to_pixels,
+)
+from app.image_processor import (
+    ImageProcessingError,
+    decode_base64_image,
+)
+from app.logging_config import configure_logging
+from app.models import (
+    DetectRequest,
+    DetectResponse,
+    Detection,
+    ImageInfo,
 )
 
 
+logger = logging.getLogger("terravision.vision")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = get_settings()
+    configure_logging(settings.log_level)
+
+    try:
+        detector = get_detector(
+            settings.detector,
+            settings.device,
+        )
+    except DetectorNotAvailableError:
+        logger.exception(
+            "detector_initialisation_failed",
+            extra={
+                "detector": settings.detector,
+                "device": settings.device,
+            },
+        )
+        raise
+
+    app.state.settings = settings
+    app.state.detector = detector
+
+    logger.info(
+        "vision_service_started",
+        extra={
+            "service": settings.service_name,
+            "version": settings.version,
+            "detector": detector.name,
+            "detector_mode": detector.mode,
+            "device": detector.device,
+        },
+    )
+
+    yield
+
+    logger.info("vision_service_stopped")
+
+
+app = FastAPI(
+    title="TerraVision Vision Service",
+    version="0.2.0",
+    lifespan=lifespan,
+)
+
+
+@app.middleware("http")
+async def request_context_middleware(
+    request: Request,
+    call_next,
+):
+    request_id = (
+        request.headers.get("X-Request-ID")
+        or str(uuid.uuid4())
+    )
+
+    request.state.request_id = request_id
+    started = time.perf_counter()
+
+    try:
+        response = await call_next(request)
+    except Exception:
+        logger.exception(
+            "request_failed",
+            extra={
+                "request_id": request_id,
+                "method": request.method,
+                "path": request.url.path,
+            },
+        )
+        raise
+
+    processing_time_ms = round(
+        (time.perf_counter() - started) * 1000,
+        2,
+    )
+
+    response.headers["X-Request-ID"] = request_id
+
+    logger.info(
+        "request_completed",
+        extra={
+            "request_id": request_id,
+            "method": request.method,
+            "path": request.url.path,
+            "status_code": response.status_code,
+            "processing_time_ms": processing_time_ms,
+        },
+    )
+
+    return response
+
+
+def settings_from_request(request: Request) -> Settings:
+    return request.app.state.settings
+
+
+def detector_from_request(request: Request) -> BaseDetector:
+    return request.app.state.detector
+
+
+def require_api_key(
+    request: Request,
+    x_api_key: str | None = Header(
+        default=None,
+        alias="X-API-Key",
+    ),
+    authorization: str | None = Header(default=None),
+) -> None:
+    settings: Settings = request.app.state.settings
+    supplied_key = x_api_key
+
+    if not supplied_key and authorization:
+        scheme, _, token = authorization.partition(" ")
+
+        if scheme.lower() == "bearer":
+            supplied_key = token.strip()
+
+    if not supplied_key or supplied_key != settings.api_key:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing API key.",
+        )
+
+
+@app.exception_handler(ImageProcessingError)
+async def image_processing_error_handler(
+    request: Request,
+    exc: ImageProcessingError,
+):
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        content={
+            "detail": str(exc),
+            "request_id": getattr(
+                request.state,
+                "request_id",
+                None,
+            ),
+        },
+    )
+
+
 @app.get("/health")
-def health() -> dict:
+def health(
+    detector: BaseDetector = Depends(detector_from_request),
+    settings: Settings = Depends(settings_from_request),
+) -> dict:
     return {
         "status": "healthy",
         "service": settings.service_name,
-        "detector": "mock_grounded_sam_v1",
-        "detector_mode": "mock",
-        "device": settings.device,
+        "detector": detector.name,
+        "detector_mode": detector.mode,
+        "device": detector.device,
     }
 
 
 @app.get("/version")
-def version() -> dict:
+def version(
+    detector: BaseDetector = Depends(detector_from_request),
+    settings: Settings = Depends(settings_from_request),
+) -> dict:
     return {
         "service": settings.display_name,
         "version": settings.version,
         "detector": settings.detector,
-        "device": settings.device,
+        "device": detector.device,
         "python": platform.python_version(),
     }
+
+
+@app.post(
+    "/detect",
+    response_model=DetectResponse,
+    dependencies=[Depends(require_api_key)],
+)
+def detect(
+    payload: DetectRequest,
+    request: Request,
+    detector: BaseDetector = Depends(detector_from_request),
+    settings: Settings = Depends(settings_from_request),
+) -> DetectResponse:
+    started = time.perf_counter()
+    warnings: list[str] = []
+
+    processed = decode_base64_image(
+        payload.image_base64,
+        max_image_size=settings.max_image_size,
+    )
+
+    if (
+        processed.original_width != processed.processed_width
+        or processed.original_height != processed.processed_height
+    ):
+        warnings.append(
+            "Image was resized before detector inference."
+        )
+
+    raw_detections = detector.detect(
+        processed.image,
+        payload.prompts,
+        payload.confidence_threshold,
+    )
+
+    detections: list[Detection] = []
+
+    for raw_detection in raw_detections:
+        bbox_pixels = normalized_bbox_to_pixels(
+            raw_detection.bbox_normalized,
+            processed.original_width,
+            processed.original_height,
+        )
+
+        polygon_pixels = normalized_polygon_to_pixels(
+            raw_detection.polygon_normalized,
+            processed.original_width,
+            processed.original_height,
+        )
+
+        detections.append(
+            Detection(
+                label=raw_detection.label,
+                confidence=raw_detection.confidence,
+                bbox_normalized=raw_detection.bbox_normalized,
+                bbox_pixels=bbox_pixels,
+                polygon_normalized=raw_detection.polygon_normalized,
+                polygon_pixels=[
+                    list(point)
+                    for point in polygon_pixels
+                ],
+                attributes=raw_detection.attributes,
+            )
+        )
+
+    processing_time_ms = round(
+        (time.perf_counter() - started) * 1000,
+        2,
+    )
+
+    logger.info(
+        "detection_completed",
+        extra={
+            "request_id": request.state.request_id,
+            "detector": detector.name,
+            "image_dimensions": {
+                "original": [
+                    processed.original_width,
+                    processed.original_height,
+                ],
+                "processed": [
+                    processed.processed_width,
+                    processed.processed_height,
+                ],
+            },
+            "processing_time_ms": processing_time_ms,
+            "detection_count": len(detections),
+            "warnings": warnings,
+        },
+    )
+
+    return DetectResponse(
+        request_id=request.state.request_id,
+        service=settings.service_name,
+        version=settings.version,
+        detector=detector.name,
+        detector_mode=detector.mode,
+        device=detector.device,
+        image=ImageInfo(
+            original_width=processed.original_width,
+            original_height=processed.original_height,
+            processed_width=processed.processed_width,
+            processed_height=processed.processed_height,
+            scale_x=processed.scale_x,
+            scale_y=processed.scale_y,
+        ),
+        detections=detections,
+        detection_count=len(detections),
+        processing_time_ms=processing_time_ms,
+        warnings=warnings,
+    )
