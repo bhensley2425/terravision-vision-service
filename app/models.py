@@ -22,6 +22,13 @@ class DetectRequest(BaseModel):
         ge=0.0,
         le=1.0,
     )
+    enable_segmentation: bool = Field(
+        default=False,
+        description=(
+            "Run the configured segmenter for accepted "
+            "detections."
+        ),
+    )
     metadata: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("prompt_set")
@@ -71,6 +78,18 @@ class Detection(BaseModel):
     polygon_normalized: list[list[float]] = Field(default_factory=list)
     polygon_pixels: list[list[float]] = Field(default_factory=list)
     attributes: dict[str, Any] = Field(default_factory=dict)
+    mask_polygon_normalized: list[
+        list[float]
+    ] = Field(default_factory=list)
+    mask_polygon_pixels: list[
+        list[float]
+    ] = Field(default_factory=list)
+    mask_area_normalized: float | None = None
+    segmentation_score: float | None = None
+    segmentation_attributes: dict[
+        str,
+        Any,
+    ] = Field(default_factory=dict)
 
 
 class DetectResponse(BaseModel):
@@ -94,5 +113,9 @@ class DetectResponse(BaseModel):
     ] = Field(
         default_factory=list
     )
+    segmentation_metadata: dict[
+        str,
+        Any,
+    ] = Field(default_factory=dict)
     processing_time_ms: float
     warnings: list[str] = Field(default_factory=list)

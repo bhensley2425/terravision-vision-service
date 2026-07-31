@@ -37,6 +37,11 @@ from app.prompts import (
     list_prompt_sets,
     resolve_prompts,
 )
+from app.segmenters import (
+    BaseSegmenter,
+    SegmenterNotAvailableError,
+    get_segmenter,
+)
 
 
 logger = logging.getLogger("terravision.vision")
@@ -62,8 +67,24 @@ async def lifespan(app: FastAPI):
         )
         raise
 
+    try:
+        segmenter = get_segmenter(
+            settings.segmenter,
+            settings.device,
+        )
+    except SegmenterNotAvailableError:
+        logger.exception(
+            "segmenter_initialisation_failed",
+            extra={
+                "segmenter": settings.segmenter,
+                "device": settings.device,
+            },
+        )
+        raise
+
     app.state.settings = settings
     app.state.detector = detector
+    app.state.segmenter = segmenter
 
     logger.info(
         "vision_service_started",
@@ -72,6 +93,11 @@ async def lifespan(app: FastAPI):
             "version": settings.version,
             "detector": detector.name,
             "detector_mode": detector.mode,
+            "segmenter": segmenter.name,
+            "segmenter_mode": segmenter.mode,
+            "segmentation_enabled": (
+                settings.segmentation_enabled
+            ),
             "device": detector.device,
         },
     )
@@ -141,6 +167,12 @@ def settings_from_request(request: Request) -> Settings:
 
 def detector_from_request(request: Request) -> BaseDetector:
     return request.app.state.detector
+
+
+def segmenter_from_request(
+    request: Request,
+) -> BaseSegmenter:
+    return request.app.state.segmenter
 
 
 def require_api_key(
@@ -247,6 +279,26 @@ def detector_status(
 
 
 
+@app.get("/segmenter/status")
+def segmenter_status(
+    segmenter: BaseSegmenter = Depends(
+        segmenter_from_request
+    ),
+    settings: Settings = Depends(settings_from_request),
+) -> dict:
+    return {
+        "configured_segmenter": settings.segmenter,
+        "active_segmenter": segmenter.name,
+        "segmenter_mode": segmenter.mode,
+        "device": segmenter.device,
+        "model_loaded": segmenter.ready(),
+        "segmentation_enabled_by_default": (
+            settings.segmentation_enabled
+        ),
+        "model_id": getattr(segmenter, "model_id", None),
+    }
+
+
 @app.post(
     "/detect",
     response_model=DetectResponse,
@@ -256,6 +308,9 @@ def detect(
     payload: DetectRequest,
     request: Request,
     detector: BaseDetector = Depends(detector_from_request),
+    segmenter: BaseSegmenter = Depends(
+        segmenter_from_request
+    ),
     settings: Settings = Depends(settings_from_request),
 ) -> DetectResponse:
     started = time.perf_counter()
@@ -302,9 +357,32 @@ def detect(
         ),
     )
 
+    segmentation_enabled = (
+        payload.enable_segmentation
+        or settings.segmentation_enabled
+    )
+
+    segmentation_results = []
+
+    if segmentation_enabled and quality.accepted:
+        segmentation_results = segmenter.segment(
+            processed.image,
+            quality.accepted,
+        )
+
+        if len(segmentation_results) != len(
+            quality.accepted
+        ):
+            raise RuntimeError(
+                "Segmenter returned a result count that "
+                "does not match accepted detections."
+            )
+
     detections: list[Detection] = []
 
-    for raw_detection in quality.accepted:
+    for detection_index, raw_detection in enumerate(
+        quality.accepted
+    ):
         bbox_pixels = normalized_bbox_to_pixels(
             raw_detection.bbox_normalized,
             processed.original_width,
@@ -315,6 +393,28 @@ def detect(
             raw_detection.polygon_normalized,
             processed.original_width,
             processed.original_height,
+        )
+
+        segmentation = (
+            segmentation_results[detection_index]
+            if segmentation_results
+            else None
+        )
+
+        mask_polygon_normalized = (
+            segmentation.polygon_normalized
+            if segmentation
+            else []
+        )
+
+        mask_polygon_pixels = (
+            normalized_polygon_to_pixels(
+                mask_polygon_normalized,
+                processed.original_width,
+                processed.original_height,
+            )
+            if mask_polygon_normalized
+            else []
         )
 
         detections.append(
@@ -329,6 +429,28 @@ def detect(
                     for point in polygon_pixels
                 ],
                 attributes=raw_detection.attributes,
+                mask_polygon_normalized=(
+                    mask_polygon_normalized
+                ),
+                mask_polygon_pixels=[
+                    list(point)
+                    for point in mask_polygon_pixels
+                ],
+                mask_area_normalized=(
+                    segmentation.area_normalized
+                    if segmentation
+                    else None
+                ),
+                segmentation_score=(
+                    segmentation.score
+                    if segmentation
+                    else None
+                ),
+                segmentation_attributes=(
+                    segmentation.attributes
+                    if segmentation
+                    else {}
+                ),
             )
         )
 
@@ -378,6 +500,17 @@ def detect(
                 quality.rejected
             ),
             "detection_count": len(detections),
+            "segmentation_enabled": (
+                segmentation_enabled
+            ),
+            "segmenter": (
+                segmenter.name
+                if segmentation_enabled
+                else None
+            ),
+            "segmented_detection_count": len(
+                segmentation_results
+            ),
             "rejections_by_reason": (
                 quality.statistics[
                     "rejections_by_reason"
@@ -411,6 +544,22 @@ def detect(
         rejection_diagnostics=(
             quality.diagnostics
         ),
+        segmentation_metadata={
+            "enabled": segmentation_enabled,
+            "segmenter": (
+                segmenter.name
+                if segmentation_enabled
+                else None
+            ),
+            "segmenter_mode": (
+                segmenter.mode
+                if segmentation_enabled
+                else None
+            ),
+            "segmented_detection_count": len(
+                segmentation_results
+            ),
+        },
         processing_time_ms=processing_time_ms,
         warnings=warnings,
     )

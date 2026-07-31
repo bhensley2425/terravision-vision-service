@@ -21,6 +21,14 @@ class Settings(BaseSettings):
         default="cpu",
         alias="VISION_DEVICE",
     )
+    segmenter: str = Field(
+        default="mock",
+        alias="VISION_SEGMENTER",
+    )
+    segmentation_enabled: bool = Field(
+        default=False,
+        alias="VISION_SEGMENTATION_ENABLED",
+    )
     log_level: str = Field(
         default="INFO",
         alias="VISION_LOG_LEVEL",

@@ -267,3 +267,118 @@ def test_detector_status_has_request_id(client):
     assert response.headers["X-Request-ID"] == (
         "detector-status-test"
     )
+
+
+
+def test_detect_with_mock_segmentation(
+    client,
+    sample_image_base64,
+):
+    response = client.post(
+        "/detect",
+        headers={
+            "X-API-Key": "test-key",
+            "X-Request-ID": (
+                "segmentation-test"
+            ),
+        },
+        json={
+            "image_base64": sample_image_base64,
+            "prompts": [
+                "water tank",
+                "lift room",
+            ],
+            "confidence_threshold": 0.25,
+            "enable_segmentation": True,
+        },
+    )
+
+    assert response.status_code == 200
+
+    payload = response.json()
+
+    assert payload[
+        "segmentation_metadata"
+    ] == {
+        "enabled": True,
+        "segmenter": "mock_sam2_v1",
+        "segmenter_mode": "mock",
+        "segmented_detection_count": 2,
+    }
+
+    assert payload["detection_count"] == 2
+
+    first = payload["detections"][0]
+
+    assert len(
+        first["mask_polygon_normalized"]
+    ) == 8
+    assert len(
+        first["mask_polygon_pixels"]
+    ) == 8
+    assert first[
+        "mask_area_normalized"
+    ] > 0
+    assert first[
+        "segmentation_score"
+    ] == 0.93
+    assert first[
+        "segmentation_attributes"
+    ]["source"] == "mock_sam2"
+
+
+def test_detect_segmentation_disabled_by_default(
+    client,
+    sample_image_base64,
+):
+    response = client.post(
+        "/detect",
+        headers={
+            "X-API-Key": "test-key",
+        },
+        json={
+            "image_base64": sample_image_base64,
+            "prompts": ["water tank"],
+        },
+    )
+
+    assert response.status_code == 200
+
+    payload = response.json()
+
+    assert payload[
+        "segmentation_metadata"
+    ]["enabled"] is False
+
+    first = payload["detections"][0]
+
+    assert first[
+        "mask_polygon_normalized"
+    ] == []
+    assert first[
+        "mask_polygon_pixels"
+    ] == []
+    assert first[
+        "mask_area_normalized"
+    ] is None
+    assert first[
+        "segmentation_score"
+    ] is None
+
+
+def test_segmenter_status(client):
+    response = client.get(
+        "/segmenter/status"
+    )
+
+    assert response.status_code == 200
+
+    assert response.json() == {
+        "configured_segmenter": "mock",
+        "active_segmenter": "mock_sam2_v1",
+        "segmenter_mode": "mock",
+        "device": "cpu",
+        "model_loaded": True,
+        "segmentation_enabled_by_default": False,
+        "model_id": None,
+    }

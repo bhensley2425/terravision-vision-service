@@ -10,3 +10,5 @@ evaluation/input/*
 !evaluation/input/.gitkeep
 evaluation/output/*
 !evaluation/output/.gitkeep
+
+.patch-backups/
