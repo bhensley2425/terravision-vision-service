@@ -30,6 +30,29 @@ class PromptResolution:
 
 
 _PROMPT_SETS: dict[str, PromptSet] = {
+    "roof_intelligence_v1": PromptSet(
+        name="roof_intelligence_v1",
+        version="1.0.0",
+        description=(
+            "Combined roof-boundary and rooftop-obstruction prompts "
+            "for TerraVision roof intelligence."
+        ),
+        prompts=(
+            "building roof",
+            "rooftop",
+            "roof surface",
+            "water tank",
+            "lift room",
+            "staircase headroom",
+            "hvac unit",
+            "skylight",
+            "solar hot water system",
+            "chimney",
+            "roof hatch",
+            "satellite dish",
+            "ventilation equipment",
+        ),
+    ),
     "rooftop_obstructions_v1": PromptSet(
         name="rooftop_obstructions_v1",
         version="1.0.0",

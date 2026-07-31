@@ -308,3 +308,52 @@ def test_invalid_config_is_rejected():
             min_box_area=0.40,
             max_box_area=0.20,
         )
+
+def test_large_roof_candidate_is_allowed() -> None:
+    roof = make_detection(
+        label="building roof",
+        confidence=0.60,
+        bbox=(
+            0.05,
+            0.05,
+            0.95,
+            0.85,
+        ),
+    )
+
+    result = filter_detections([roof])
+
+    assert result.accepted == [roof]
+    assert result.rejected == []
+
+
+def test_large_obstruction_remains_rejected() -> None:
+    tank = make_detection(
+        label="water tank",
+        confidence=0.90,
+        bbox=(
+            0.05,
+            0.05,
+            0.95,
+            0.85,
+        ),
+    )
+
+    result = filter_detections([tank])
+
+    assert result.accepted == []
+    assert result.rejected[0].reason == "box_too_large"
+
+
+def test_roof_specific_area_limit_is_validated() -> None:
+    with pytest.raises(
+        ValueError,
+        match="cannot exceed absolute_max_box_area",
+    ):
+        DetectionFilterConfig(
+            absolute_max_box_area=0.80,
+            label_max_box_areas={
+                "roof": 0.90,
+            },
+        )
+

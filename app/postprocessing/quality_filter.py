@@ -6,6 +6,10 @@ from typing import Any, Iterable, Mapping, Sequence
 
 
 DEFAULT_LABEL_THRESHOLDS: dict[str, float] = {
+    "roof": 0.35,
+    "building roof": 0.35,
+    "rooftop": 0.35,
+    "roof surface": 0.35,
     "water tank": 0.48,
     "rooftop water tank": 0.48,
     "hvac": 0.52,
@@ -20,6 +24,14 @@ DEFAULT_LABEL_THRESHOLDS: dict[str, float] = {
     "rooftop structure": 0.50,
     "solar water heater": 0.50,
     "satellite dish": 0.48,
+}
+
+
+DEFAULT_LABEL_MAX_BOX_AREAS: dict[str, float] = {
+    "roof": 0.90,
+    "building roof": 0.90,
+    "rooftop": 0.90,
+    "roof surface": 0.90,
 }
 
 
@@ -46,6 +58,12 @@ class DetectionFilterConfig:
     label_confidence_thresholds: Mapping[str, float] = field(
         default_factory=lambda: dict(
             DEFAULT_LABEL_THRESHOLDS
+        )
+    )
+
+    label_max_box_areas: Mapping[str, float] = field(
+        default_factory=lambda: dict(
+            DEFAULT_LABEL_MAX_BOX_AREAS
         )
     )
 
@@ -94,6 +112,21 @@ class DetectionFilterConfig:
                     "be between 0 and 1"
                 )
 
+        for label, maximum in (
+            self.label_max_box_areas.items()
+        ):
+            if not 0.0 <= maximum <= 1.0:
+                raise ValueError(
+                    f"Maximum box area for {label!r} must "
+                    "be between 0 and 1"
+                )
+
+            if maximum > self.absolute_max_box_area:
+                raise ValueError(
+                    f"Maximum box area for {label!r} cannot "
+                    "exceed absolute_max_box_area"
+                )
+
     def confidence_threshold_for(
         self,
         label: str,
@@ -107,6 +140,21 @@ class DetectionFilterConfig:
         return normalized_thresholds.get(
             normalize_label(label),
             self.default_confidence_threshold,
+        )
+
+    def maximum_box_area_for(
+        self,
+        label: str,
+    ) -> float:
+        normalized_maximums = {
+            normalize_label(key): value
+            for key, value
+            in self.label_max_box_areas.items()
+        }
+
+        return normalized_maximums.get(
+            normalize_label(label),
+            self.max_box_area,
         )
 
 
@@ -383,7 +431,19 @@ def filter_detections(
             )
             continue
 
-        if area > settings.max_box_area:
+        label = str(
+            getattr(
+                detection,
+                "label",
+                "",
+            )
+        )
+
+        maximum_box_area = (
+            settings.maximum_box_area_for(label)
+        )
+
+        if area > maximum_box_area:
             rejected.append(
                 RejectedDetection(
                     detection=detection,
@@ -393,21 +453,11 @@ def filter_detections(
                             area,
                             6,
                         ),
-                        "maximum": (
-                            settings.max_box_area
-                        ),
+                        "maximum": maximum_box_area,
                     },
                 )
             )
             continue
-
-        label = str(
-            getattr(
-                detection,
-                "label",
-                "",
-            )
-        )
 
         confidence = float(
             getattr(

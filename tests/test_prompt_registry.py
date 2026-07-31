@@ -99,3 +99,14 @@ def test_prompt_set_listing():
     assert "rooftop_obstructions_v1" in names
     assert "residential_rooftops_v1" in names
     assert "commercial_rooftops_v1" in names
+
+def test_roof_intelligence_prompt_set() -> None:
+    prompt_set = get_prompt_set(
+        "roof_intelligence_v1"
+    )
+
+    assert prompt_set.version == "1.0.0"
+    assert "building roof" in prompt_set.prompts
+    assert "roof surface" in prompt_set.prompts
+    assert "water tank" in prompt_set.prompts
+

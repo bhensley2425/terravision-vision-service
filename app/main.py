@@ -627,8 +627,8 @@ def detect(
             ),
         },
         roof_intelligence=build_roof_intelligence(
-            image_width=processed.processed_width,
-            image_height=processed.processed_height,
+            image_width=processed.original_width,
+            image_height=processed.original_height,
             detections=detections,
             metres_per_pixel_x=payload.metres_per_pixel_x,
             metres_per_pixel_y=payload.metres_per_pixel_y,
