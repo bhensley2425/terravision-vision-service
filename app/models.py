@@ -140,6 +140,9 @@ class DetectResponse(BaseModel):
         str,
         Any,
     ] = Field(default_factory=dict)
+    roof_intelligence: "RoofIntelligence" = Field(
+        default_factory=lambda: RoofIntelligence()
+    )
     processing_time_ms: float
     warnings: list[str] = Field(default_factory=list)
 
@@ -338,3 +341,6 @@ class RoofIntelligence(BaseModel):
     )
     provenance: RoofProvenance | None = None
     warnings: list[str] = Field(default_factory=list)
+
+
+DetectResponse.model_rebuild()
