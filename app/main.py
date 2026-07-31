@@ -22,7 +22,9 @@ from app.image_processor import (
     decode_base64_image,
 )
 from app.logging_config import configure_logging
-from app.roof_intelligence import build_empty_roof_intelligence
+from app.roof_intelligence import (
+    build_initial_roof_intelligence,
+)
 from app.models import (
     DetectRequest,
     DetectResponse,
@@ -624,7 +626,12 @@ def detect(
                 segmentation_results
             ),
         },
-        roof_intelligence=build_empty_roof_intelligence(),
+        roof_intelligence=build_initial_roof_intelligence(
+            image_width=processed.processed_width,
+            image_height=processed.processed_height,
+            metres_per_pixel_x=payload.metres_per_pixel_x,
+            metres_per_pixel_y=payload.metres_per_pixel_y,
+        ),
         processing_time_ms=processing_time_ms,
         warnings=warnings,
     )

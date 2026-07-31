@@ -10,7 +10,11 @@ from app.models import (
     RoofPolygon,
     RoofProvenance,
 )
-from app.roof_intelligence import build_empty_roof_intelligence
+from app.roof_intelligence import (
+    PROVISIONAL_ROOF_CONFIDENCE,
+    build_empty_roof_intelligence,
+    build_initial_roof_intelligence,
+)
 
 
 def test_empty_roof_intelligence_serializes() -> None:
@@ -25,13 +29,89 @@ def test_empty_roof_intelligence_serializes() -> None:
 
     provenance = payload["provenance"]
     assert provenance is not None
-    assert provenance["contract_version"] == "roof-intelligence-v1"
+    assert (
+        provenance["contract_version"]
+        == "roof-intelligence-v1"
+    )
     assert provenance["method"] == "contract_initialisation"
 
-    generated_at = provenance["generated_at"]
-    parsed_timestamp = datetime.fromisoformat(generated_at)
+    timestamp = datetime.fromisoformat(
+        provenance["generated_at"]
+    )
+    assert timestamp.tzinfo is not None
 
-    assert parsed_timestamp.tzinfo is not None
+
+def test_initial_roof_polygon_uses_image_extent() -> None:
+    result = build_initial_roof_intelligence(
+        image_width=1000,
+        image_height=800,
+    )
+
+    assert result.status == "placeholder"
+    assert result.roof_polygon is not None
+    assert result.roof_polygon.polygon == [
+        [100.0, 80.0],
+        [900.0, 80.0],
+        [900.0, 720.0],
+        [100.0, 720.0],
+    ]
+    assert (
+        result.roof_polygon.confidence
+        == PROVISIONAL_ROOF_CONFIDENCE
+    )
+    assert result.roof_polygon.area_m2 is None
+    assert result.statistics.total_area_m2 is None
+    assert result.statistics.usable_area_m2 is None
+
+
+def test_initial_roof_polygon_calculates_metric_area() -> None:
+    result = build_initial_roof_intelligence(
+        image_width=1000,
+        image_height=800,
+        metres_per_pixel_x=0.10,
+        metres_per_pixel_y=0.20,
+    )
+
+    assert result.roof_polygon is not None
+
+    # Inset dimensions:
+    # 800 px wide x 640 px high x 0.10 m/px x 0.20 m/px
+    assert result.roof_polygon.area_m2 == pytest.approx(
+        10240.0
+    )
+    assert result.statistics.total_area_m2 == pytest.approx(
+        10240.0
+    )
+    assert result.provenance is not None
+    assert (
+        result.provenance.method
+        == "image_extent_placeholder"
+    )
+
+
+def test_initial_roof_polygon_rejects_invalid_dimensions() -> None:
+    result = build_initial_roof_intelligence(
+        image_width=0,
+        image_height=800,
+    )
+
+    assert result.status == "failed"
+    assert result.roof_polygon is None
+    assert result.confidence is None
+    assert result.warnings
+
+
+def test_initial_roof_polygon_ignores_invalid_scale() -> None:
+    result = build_initial_roof_intelligence(
+        image_width=100,
+        image_height=100,
+        metres_per_pixel_x=-1.0,
+        metres_per_pixel_y=0.1,
+    )
+
+    assert result.status == "placeholder"
+    assert result.roof_polygon is not None
+    assert result.roof_polygon.area_m2 is None
 
 
 def test_roof_intelligence_accepts_complete_geometry() -> None:
@@ -91,7 +171,11 @@ def test_roof_intelligence_accepts_complete_geometry() -> None:
 def test_confidence_must_be_between_zero_and_one() -> None:
     with pytest.raises(ValidationError):
         RoofPolygon(
-            polygon=[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+            polygon=[
+                [0.0, 0.0],
+                [1.0, 0.0],
+                [1.0, 1.0],
+            ],
             confidence=1.1,
         )
 
