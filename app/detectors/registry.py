@@ -3,41 +3,45 @@ from app.detectors.mock import MockDetector
 
 
 class DetectorNotAvailableError(RuntimeError):
-    """Raised when a configured detector cannot be loaded."""
+    pass
 
 
 def get_detector(
-    name: str,
-    device: str = "cpu",
+    detector_name: str,
+    device: str,
 ) -> BaseDetector:
-    """
-    Return the detector adapter selected by configuration.
-    """
-    normalized = name.strip().lower()
+    name = detector_name.strip().lower()
 
-    if normalized in {
+    if name in {
         "mock",
         "mock_grounded_sam_v1",
     }:
         return MockDetector(device=device)
 
-    planned_detectors = {
+    if name in {
         "grounding_dino",
         "grounding-dino",
-        "sam2",
-        "sam_2",
-        "florence",
-        "florence2",
-        "florence-2",
-        "yolo",
-    }
+        "grounding_dino_tiny",
+        "grounding-dino-tiny",
+    }:
+        from app.detectors.grounding_dino import (
+            GroundingDinoDetector,
+        )
 
-    if normalized in planned_detectors:
+        return GroundingDinoDetector(
+            device=device,
+        )
+
+    if name in {
+        "sam2",
+        "florence",
+        "yolo",
+    }:
         raise DetectorNotAvailableError(
-            f"Detector '{name}' is reserved for a future sprint "
-            "but is not installed in Vision Service v0.2.0."
+            f"Detector '{detector_name}' is reserved "
+            "for a future sprint."
         )
 
     raise DetectorNotAvailableError(
-        f"Unknown detector '{name}'. Available detector: mock."
+        f"Unknown detector: '{detector_name}'."
     )

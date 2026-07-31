@@ -67,7 +67,7 @@ def test_future_detector_guard():
         match="future sprint",
     ):
         get_detector(
-            "grounding_dino",
+            "sam2",
             "cpu",
         )
 

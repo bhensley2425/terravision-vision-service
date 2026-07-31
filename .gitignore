@@ -4,3 +4,9 @@ __pycache__/
 .pytest_cache/
 .env
 .DS_Store
+
+# Vision evaluation data
+evaluation/input/*
+!evaluation/input/.gitkeep
+evaluation/output/*
+!evaluation/output/.gitkeep

@@ -10,7 +10,8 @@ class RawDetection:
     """
     Detector-independent representation of one detected object.
 
-    Coordinates are normalized to the range 0..1.
+    Bounding boxes are normalized:
+        [x_min, y_min, x_max, y_max]
     """
 
     label: str
@@ -22,14 +23,24 @@ class RawDetection:
 
 class BaseDetector(ABC):
     """
-    Base interface implemented by every TerraVision detector adapter.
+    Interface implemented by every TerraVision detector.
     """
 
     name: str
     mode: str
 
-    def __init__(self, device: str = "cpu") -> None:
+    def __init__(
+        self,
+        device: str = "cpu",
+    ) -> None:
         self.device = device
+
+    def ready(self) -> bool:
+        """
+        Returns True if the detector has been initialised.
+        Real detectors override this after loading the model.
+        """
+        return True
 
     @abstractmethod
     def detect(
