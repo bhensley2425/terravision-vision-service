@@ -30,6 +30,13 @@ class DetectRequest(BaseModel):
         ),
     )
     metadata: dict[str, Any] = Field(default_factory=dict)
+    solar_potential: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "Google Solar solarPotential payload used to seed "
+            "SAM2 roof-plane extraction by segmentIndex."
+        ),
+    )
 
     @field_validator("prompt_set")
     @classmethod
@@ -257,6 +264,75 @@ class RoofEdge(BaseModel):
     )
 
 
+class RoofTopologySummary(BaseModel):
+    """Summary of available and unresolved roof-topology evidence."""
+
+    roof_plane_count: int = Field(
+        default=0,
+        ge=0,
+        description="Number of currently represented roof planes.",
+    )
+    edge_count: int = Field(
+        default=0,
+        ge=0,
+        description="Total number of represented roof edges.",
+    )
+    eave_count: int = Field(
+        default=0,
+        ge=0,
+        description="Number of edges classified as eaves.",
+    )
+    ridge_count: int = Field(
+        default=0,
+        ge=0,
+        description="Number of edges classified as ridges.",
+    )
+    hip_count: int = Field(
+        default=0,
+        ge=0,
+        description="Number of edges classified as hips.",
+    )
+    valley_count: int = Field(
+        default=0,
+        ge=0,
+        description="Number of edges classified as valleys.",
+    )
+    gable_count: int = Field(
+        default=0,
+        ge=0,
+        description="Number of edges classified as gables.",
+    )
+    multi_plane: bool = Field(
+        default=False,
+        description="Whether multiple roof planes have been resolved.",
+    )
+    plane_separation_complete: bool = Field(
+        default=False,
+        description=(
+            "Whether dedicated roof-plane separation has completed."
+        ),
+    )
+    topology_reasoning_complete: bool = Field(
+        default=False,
+        description=(
+            "Whether ridge, hip, valley and gable reasoning has completed."
+        ),
+    )
+    topology_ready_for_panel_placement: bool = Field(
+        default=False,
+        description=(
+            "Whether roof topology is sufficiently resolved for "
+            "topology-aware panel placement."
+        ),
+    )
+    unresolved_features: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Topology features that still require dedicated inference."
+        ),
+    )
+
+
 class RoofStatistics(BaseModel):
     """Aggregate metric summary for the interpreted roof."""
 
@@ -332,6 +408,9 @@ class RoofIntelligence(BaseModel):
     roof_polygon: RoofPolygon | None = None
     roof_planes: list[RoofPlane] = Field(default_factory=list)
     roof_edges: list[RoofEdge] = Field(default_factory=list)
+    topology: RoofTopologySummary = Field(
+        default_factory=RoofTopologySummary
+    )
     statistics: RoofStatistics = Field(default_factory=RoofStatistics)
     confidence: float | None = Field(
         default=None,
@@ -340,6 +419,35 @@ class RoofIntelligence(BaseModel):
         description="Overall confidence in the roof interpretation.",
     )
     provenance: RoofProvenance | None = None
+    candidate_diagnostics: list[
+        dict[str, Any]
+    ] = Field(
+        default_factory=list,
+        description=(
+            "Temporary roof-candidate tuning diagnostics containing "
+            "accepted detection labels, scores and spatial evidence."
+        ),
+    )
+    panel_seeded_roof_planes: list[
+        dict[str, Any]
+    ] = Field(
+        default_factory=list,
+        description=(
+            "Parallel Sprint 12 panel-seeded SAM2 roof-plane results. "
+            "This field is diagnostic until the new engine becomes "
+            "the authoritative roof-plane source."
+        ),
+    )
+    panel_seeded_metadata: dict[
+        str,
+        Any,
+    ] = Field(
+        default_factory=dict,
+        description=(
+            "Execution metadata and warnings from the panel-seeded "
+            "roof-plane engine."
+        ),
+    )
     warnings: list[str] = Field(default_factory=list)
 
 

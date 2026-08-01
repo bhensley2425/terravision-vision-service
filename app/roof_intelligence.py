@@ -16,6 +16,8 @@ from datetime import datetime, timezone
 from typing import Any
 import math
 
+import numpy as np
+
 from app.models import (
     RoofEdge,
     RoofIntelligence,
@@ -23,6 +25,11 @@ from app.models import (
     RoofPolygon,
     RoofProvenance,
     RoofStatistics,
+    RoofTopologySummary,
+)
+from app.roof_seeding import (
+    ImageBounds,
+    build_panel_seeded_roof_planes,
 )
 
 
@@ -32,10 +39,29 @@ PROVISIONAL_ROOF_CONFIDENCE = 0.20
 
 
 ROOF_LABELS = {
-    "roof",
+    "unclassified roof candidate",
+    "building",
+    "building rooftop",
     "building roof",
+    "roof",
     "rooftop",
+    "roof top",
     "roof surface",
+    "flat roof",
+    "pitched roof",
+    "commercial building",
+    "commercial roof",
+    "industrial building",
+    "industrial roof",
+    "warehouse roof",
+    "residential building",
+    "residential roof",
+    "house roof",
+    "house",
+    "warehouse",
+    "shed",
+    "garage",
+    "roof face",
 }
 
 
@@ -231,6 +257,65 @@ def _candidate_polygon_pixels(
     return [], "none"
 
 
+def _build_candidate_diagnostics(
+    detections: Sequence[Any],
+) -> list[dict[str, Any]]:
+    diagnostics: list[dict[str, Any]] = []
+
+    for detection in detections:
+        label = _normalise_label(
+            str(
+                getattr(
+                    detection,
+                    "label",
+                    "",
+                )
+            )
+        )
+
+        if label not in ROOF_LABELS:
+            continue
+
+        confidence = _candidate_confidence(
+            detection
+        )
+        pixel_area = _pixel_area(detection)
+
+        diagnostics.append(
+            {
+                "label": label,
+                "confidence": round(
+                    confidence,
+                    6,
+                ),
+                "area_pixels": round(
+                    pixel_area,
+                    4,
+                ),
+                "aerial_score": round(
+                    confidence
+                    * max(pixel_area, 1.0),
+                    4,
+                ),
+                "polygon_vertex_count": len(
+                    _candidate_polygon_pixels(
+                        detection
+                    )[0]
+                ),
+            }
+        )
+
+    diagnostics.sort(
+        key=lambda item: (
+            item["aerial_score"],
+            item["confidence"],
+        ),
+        reverse=True,
+    )
+
+    return diagnostics
+
+
 def _select_roof_candidate(
     detections: Sequence[Any],
 ) -> tuple[Any | None, list[list[float]], str]:
@@ -249,10 +334,128 @@ def _select_roof_candidate(
         if len(polygon) < 3:
             continue
 
+        confidence = _candidate_confidence(
+            detection
+        )
+        pixel_area = _pixel_area(detection)
+
+        bbox = getattr(
+            detection,
+            "bbox_normalized",
+            None,
+        )
+
+        if (
+            isinstance(bbox, list)
+            and len(bbox) >= 4
+        ):
+            try:
+                x1, y1, x2, y2 = [
+                    float(value)
+                    for value in bbox[:4]
+                ]
+            except (TypeError, ValueError):
+                x1 = y1 = x2 = y2 = 0.0
+
+            width = max(0.0, x2 - x1)
+            height = max(0.0, y2 - y1)
+            area_ratio = width * height
+
+            if width > 0.0 and height > 0.0:
+                centre_x = (x1 + x2) / 2.0
+                centre_y = (y1 + y2) / 2.0
+
+                centre_distance = (
+                    (
+                        (centre_x - 0.5) ** 2
+                        + (centre_y - 0.5) ** 2
+                    )
+                    ** 0.5
+                )
+
+                centre_score = max(
+                    0.0,
+                    1.0
+                    - centre_distance / 0.707107,
+                )
+
+                aspect_ratio = max(
+                    width / height,
+                    height / width,
+                )
+
+                if aspect_ratio <= 1.8:
+                    shape_score = 1.0
+                elif aspect_ratio <= 3.0:
+                    shape_score = 0.60
+                else:
+                    shape_score = 0.20
+
+                preferred_area_ratio = 0.09
+
+                area_score = max(
+                    0.0,
+                    1.0
+                    - abs(
+                        area_ratio
+                        - preferred_area_ratio
+                    ) / 0.18,
+                )
+
+                edge_margin = 0.015
+
+                touched_edges = sum(
+                    (
+                        x1 <= edge_margin,
+                        y1 <= edge_margin,
+                        x2 >= 1.0 - edge_margin,
+                        y2 >= 1.0 - edge_margin,
+                    )
+                )
+
+                edge_penalty = min(
+                    0.48,
+                    touched_edges * 0.12,
+                )
+
+                oversized_penalty = 0.0
+
+                if area_ratio > 0.55:
+                    oversized_penalty = 0.75
+                elif area_ratio > 0.30:
+                    oversized_penalty = 0.35
+                elif area_ratio > 0.20:
+                    oversized_penalty = 0.20
+                elif area_ratio > 0.15:
+                    oversized_penalty = 0.08
+
+                # Scale to a range comparable with the legacy score.
+                aerial_score = (
+                    confidence * 0.38
+                    + centre_score * 0.32
+                    + area_score * 0.20
+                    + shape_score * 0.10
+                    - edge_penalty
+                    - oversized_penalty
+                ) * 10000.0
+            else:
+                aerial_score = (
+                    confidence
+                    * max(pixel_area, 1.0)
+                )
+        else:
+            # Compatibility path for unit-test fixtures and older
+            # detector responses that do not contain a normalised box.
+            aerial_score = (
+                confidence
+                * max(pixel_area, 1.0)
+            )
+
         candidates.append(
             (
-                _candidate_confidence(detection),
-                _pixel_area(detection),
+                aerial_score,
+                confidence,
+                pixel_area,
                 detection,
                 polygon,
                 polygon_source,
@@ -266,11 +469,19 @@ def _select_roof_candidate(
         key=lambda item: (
             item[0],
             item[1],
+            item[2],
         ),
         reverse=True,
     )
 
-    _, _, detection, polygon, source = candidates[0]
+    (
+        _,
+        _,
+        _,
+        detection,
+        polygon,
+        source,
+    ) = candidates[0]
 
     return detection, polygon, source
 
@@ -345,6 +556,93 @@ def _build_eave_edges(
     return edges
 
 
+def _build_topology_summary(
+    result: RoofIntelligence,
+) -> RoofTopologySummary:
+    """Describe available topology without inventing missing features."""
+
+    edge_counts = {
+        "eave": 0,
+        "ridge": 0,
+        "hip": 0,
+        "valley": 0,
+        "gable": 0,
+    }
+
+    for edge in result.roof_edges:
+        if edge.type in edge_counts:
+            edge_counts[edge.type] += 1
+
+    plane_count = len(result.roof_planes)
+    multi_plane = plane_count > 1
+
+    plane_separation_complete = multi_plane
+
+    topology_reasoning_complete = (
+        edge_counts["ridge"] > 0
+        or edge_counts["hip"] > 0
+        or edge_counts["valley"] > 0
+        or edge_counts["gable"] > 0
+    )
+
+    topology_ready_for_panel_placement = (
+        plane_separation_complete
+        and topology_reasoning_complete
+    )
+
+    unresolved_features: list[str] = []
+
+    if not plane_separation_complete:
+        unresolved_features.append(
+            "roof_plane_separation"
+        )
+
+    if edge_counts["ridge"] == 0:
+        unresolved_features.append("ridge_detection")
+
+    if edge_counts["hip"] == 0:
+        unresolved_features.append("hip_detection")
+
+    if edge_counts["valley"] == 0:
+        unresolved_features.append("valley_detection")
+
+    if edge_counts["gable"] == 0:
+        unresolved_features.append("gable_detection")
+
+    if any(
+        plane.slope_degrees is None
+        for plane in result.roof_planes
+    ):
+        unresolved_features.append("roof_pitch")
+
+    if any(
+        plane.azimuth_degrees is None
+        for plane in result.roof_planes
+    ):
+        unresolved_features.append("roof_azimuth")
+
+    return RoofTopologySummary(
+        roof_plane_count=plane_count,
+        edge_count=len(result.roof_edges),
+        eave_count=edge_counts["eave"],
+        ridge_count=edge_counts["ridge"],
+        hip_count=edge_counts["hip"],
+        valley_count=edge_counts["valley"],
+        gable_count=edge_counts["gable"],
+        multi_plane=multi_plane,
+        plane_separation_complete=(
+            plane_separation_complete
+        ),
+        topology_reasoning_complete=(
+            topology_reasoning_complete
+        ),
+        topology_ready_for_panel_placement=(
+            topology_ready_for_panel_placement
+        ),
+        unresolved_features=unresolved_features,
+    )
+
+
 def _populate_initial_roof_topology(
     result: RoofIntelligence,
 ) -> RoofIntelligence:
@@ -391,6 +689,8 @@ def _populate_initial_roof_topology(
             "Roof-boundary segments are provisionally classified "
             "as eaves. Ridge, hip and valley reasoning has not run."
         )
+
+    result.topology = _build_topology_summary(result)
 
     return result
 
@@ -518,7 +818,20 @@ def build_roof_intelligence(
     detections: Sequence[Any],
     metres_per_pixel_x: float | None = None,
     metres_per_pixel_y: float | None = None,
+    image: Any | None = None,
+    solar_potential: dict[str, Any] | None = None,
+    segmenter: Any | None = None,
+    image_bounds_west: float | None = None,
+    image_bounds_south: float | None = None,
+    image_bounds_east: float | None = None,
+    image_bounds_north: float | None = None,
 ) -> RoofIntelligence:
+    candidate_diagnostics = (
+        _build_candidate_diagnostics(
+            detections
+        )
+    )
+
     candidate, candidate_polygon, polygon_source = (
         _select_roof_candidate(detections)
     )
@@ -532,7 +845,9 @@ def build_roof_intelligence(
         )
     else:
         confidence = _candidate_confidence(candidate)
-        candidate_area_m2 = _metric_detection_area(candidate)
+        candidate_area_m2 = _metric_detection_area(
+            candidate
+        )
 
         result = RoofIntelligence(
             status="partial",
@@ -543,7 +858,10 @@ def build_roof_intelligence(
                     if candidate_area_m2 is not None
                     else None
                 ),
-                confidence=round(confidence, 4),
+                confidence=round(
+                    confidence,
+                    4,
+                ),
             ),
             roof_planes=[],
             roof_edges=[],
@@ -557,9 +875,14 @@ def build_roof_intelligence(
                 obstruction_overlap_m2=None,
                 usable_area_ratio=None,
             ),
-            confidence=round(confidence, 4),
+            confidence=round(
+                confidence,
+                4,
+            ),
             provenance=RoofProvenance(
-                source="terravision-vision-service",
+                source=(
+                    "terravision-vision-service"
+                ),
                 method="vision_roof_candidate",
                 model_id=None,
                 model_version=None,
@@ -567,6 +890,9 @@ def build_roof_intelligence(
                     ROOF_INTELLIGENCE_CONTRACT_VERSION
                 ),
                 generated_at=_generated_at(),
+            ),
+            candidate_diagnostics=(
+                candidate_diagnostics
             ),
             warnings=[
                 (
@@ -587,18 +913,189 @@ def build_roof_intelligence(
                 "scale was not supplied."
             )
 
-    total_area_m2 = result.statistics.total_area_m2
+    # Diagnostics must also be available on placeholder results.
+    result.candidate_diagnostics = (
+        candidate_diagnostics
+    )
 
+    bounds_values = (
+        image_bounds_west,
+        image_bounds_south,
+        image_bounds_east,
+        image_bounds_north,
+    )
+    bounds_available = all(
+        value is not None
+        for value in bounds_values
+    )
+
+    point_predictor_available = (
+        segmenter is not None
+        and callable(
+            getattr(
+                segmenter,
+                "build_point_predictor",
+                None,
+            )
+        )
+    )
+
+    engine_ready = all(
+        (
+            image is not None,
+            solar_potential is not None,
+            point_predictor_available,
+            bounds_available,
+        )
+    )
+
+    result.panel_seeded_metadata.update(
+        {
+            "engine": "panel_seeded_sam2_v1",
+            "executed": False,
+            "image_available": image is not None,
+            "solar_potential_available": (
+                solar_potential is not None
+            ),
+            "segmenter_available": (
+                segmenter is not None
+            ),
+            "point_predictor_available": (
+                point_predictor_available
+            ),
+            "bounds_available": bounds_available,
+            "engine_ready": engine_ready,
+        }
+    )
+
+    if engine_ready:
+        try:
+            assert image is not None
+            assert solar_potential is not None
+            assert segmenter is not None
+
+            west, south, east, north = (
+                float(value)
+                for value in bounds_values
+                if value is not None
+            )
+
+            image_array = np.asarray(
+                image.convert("RGB")
+                if hasattr(image, "convert")
+                else image
+            )
+
+            point_predictor = (
+                segmenter.build_point_predictor()
+            )
+
+            panel_seeded_result = (
+                build_panel_seeded_roof_planes(
+                    image=image_array,
+                    solar_potential=solar_potential,
+                    bounds=ImageBounds(
+                        west=west,
+                        south=south,
+                        east=east,
+                        north=north,
+                    ),
+                    predictor=point_predictor,
+                )
+            )
+
+            result.panel_seeded_roof_planes = [
+                {
+                    "segment_index": (
+                        plane.segment_index
+                    ),
+                    "panel_count": (
+                        plane.panel_count
+                    ),
+                    "pixel_polygon": (
+                        plane.pixel_polygon
+                    ),
+                    "geographic_polygon": (
+                        plane.geographic_polygon
+                    ),
+                    "sam_score": (
+                        round(plane.sam_score, 4)
+                        if plane.sam_score is not None
+                        else None
+                    ),
+                    "area_pixels": round(
+                        plane.area_pixels,
+                        2,
+                    ),
+                    "contour_vertices": (
+                        plane.contour_vertices
+                    ),
+                    "simplified_vertices": (
+                        plane.simplified_vertices
+                    ),
+                    "geometry_source": (
+                        plane.geometry_source
+                    ),
+                }
+                for plane
+                in panel_seeded_result.roof_planes
+            ]
+
+            result.panel_seeded_metadata.update(
+                {
+                    "executed": True,
+                    "segment_count": (
+                        panel_seeded_result.segment_count
+                    ),
+                    "panel_count": (
+                        panel_seeded_result.panel_count
+                    ),
+                    "extracted_plane_count": len(
+                        panel_seeded_result.roof_planes
+                    ),
+                    "warnings": list(
+                        panel_seeded_result.warnings
+                    ),
+                }
+            )
+
+        except Exception as exc:
+            result.panel_seeded_metadata.update(
+                {
+                    "executed": True,
+                    "failed": True,
+                    "error": str(exc),
+                    "extracted_plane_count": 0,
+                }
+            )
+
+            result.warnings.append(
+                "Panel-seeded roof-plane extraction failed; "
+                "the existing roof-intelligence result was retained."
+            )
+
+    total_area_m2 = (
+        result.statistics.total_area_m2
+    )
+
+    # Without metric scale we can still return the detected polygon,
+    # topology and candidate diagnostics.
     if total_area_m2 is None:
-        return _populate_initial_roof_topology(result)
+        return _populate_initial_roof_topology(
+            result
+        )
 
     obstruction_areas: list[float] = []
 
     for detection in detections:
-        if not _is_obstruction_detection(detection):
+        if not _is_obstruction_detection(
+            detection
+        ):
             continue
 
-        area = _metric_detection_area(detection)
+        area = _metric_detection_area(
+            detection
+        )
 
         if area is not None:
             obstruction_areas.append(area)
@@ -609,7 +1106,8 @@ def build_roof_intelligence(
     )
 
     usable_area_m2 = max(
-        total_area_m2 - obstruction_overlap_m2,
+        total_area_m2
+        - obstruction_overlap_m2,
         0.0,
     )
 
@@ -620,14 +1118,23 @@ def build_roof_intelligence(
     )
 
     result.statistics = RoofStatistics(
-        total_area_m2=round(total_area_m2, 4),
-        usable_area_m2=round(usable_area_m2, 4),
+        total_area_m2=round(
+            total_area_m2,
+            4,
+        ),
+        usable_area_m2=round(
+            usable_area_m2,
+            4,
+        ),
         obstruction_overlap_m2=round(
             obstruction_overlap_m2,
             4,
         ),
         usable_area_ratio=(
-            round(usable_area_ratio, 6)
+            round(
+                usable_area_ratio,
+                6,
+            )
             if usable_area_ratio is not None
             else None
         ),
@@ -637,7 +1144,10 @@ def build_roof_intelligence(
         result.provenance.method = (
             "vision_roof_candidate_with_obstructions"
             if candidate is not None
-            else "image_extent_with_detected_obstruction_areas"
+            else (
+                "image_extent_with_detected_"
+                "obstruction_areas"
+            )
         )
 
     if result.status == "placeholder":
@@ -653,4 +1163,6 @@ def build_roof_intelligence(
             "No accepted obstruction contained a valid metric area."
         )
 
-    return _populate_initial_roof_topology(result)
+    return _populate_initial_roof_topology(
+        result
+    )

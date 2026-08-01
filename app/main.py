@@ -326,6 +326,29 @@ def detect(
         max_image_size=settings.max_image_size,
     )
 
+    # Sprint 11: retain the latest incoming rooftop image for
+    # repeatable Grounding DINO smoke tests.
+    try:
+        processed.image.save(
+            "/tmp/terravision-roof-test.png"
+        )
+        logger.info(
+            "vision_debug_image_saved",
+            extra={
+                "path": "/tmp/terravision-roof-test.png",
+                "width": processed.processed_width,
+                "height": processed.processed_height,
+            },
+        )
+    except Exception as exc:
+        logger.warning(
+            "vision_debug_image_save_failed",
+            extra={
+                "path": "/tmp/terravision-roof-test.png",
+                "error": str(exc),
+            },
+        )
+
     if (
         processed.original_width != processed.processed_width
         or processed.original_height != processed.processed_height
@@ -347,10 +370,38 @@ def detect(
             detail=str(exc),
         ) from exc
 
+    resolved_prompt_name = (
+        prompt_resolution.metadata.get("name")
+    )
+
+    effective_confidence_threshold = (
+        min(payload.confidence_threshold, 0.20)
+        if resolved_prompt_name
+        == "roof_intelligence_v1"
+        else payload.confidence_threshold
+    )
+
+    if (
+        effective_confidence_threshold
+        != payload.confidence_threshold
+    ):
+        logger.info(
+            "roof_detection_threshold_adjusted",
+            extra={
+                "requested_threshold": (
+                    payload.confidence_threshold
+                ),
+                "effective_threshold": (
+                    effective_confidence_threshold
+                ),
+                "prompt_set": resolved_prompt_name,
+            },
+        )
+
     raw_detections = detector.detect(
         processed.image,
         prompt_resolution.prompts,
-        payload.confidence_threshold,
+        effective_confidence_threshold,
     )
 
     quality = filter_detections(
@@ -632,6 +683,21 @@ def detect(
             detections=detections,
             metres_per_pixel_x=payload.metres_per_pixel_x,
             metres_per_pixel_y=payload.metres_per_pixel_y,
+            image=processed.image,
+            solar_potential=payload.solar_potential,
+            segmenter=segmenter,
+            image_bounds_west=(
+                payload.image_bounds_west
+            ),
+            image_bounds_south=(
+                payload.image_bounds_south
+            ),
+            image_bounds_east=(
+                payload.image_bounds_east
+            ),
+            image_bounds_north=(
+                payload.image_bounds_north
+            ),
         ),
         processing_time_ms=processing_time_ms,
         warnings=warnings,
