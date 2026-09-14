@@ -9,6 +9,8 @@ from PIL import Image
 
 os.environ["VISION_API_KEY"] = "test-key"
 os.environ["VISION_DETECTOR"] = "mock"
+os.environ["VISION_SEGMENTER"] = "mock"
+os.environ["VISION_SEGMENTATION_ENABLED"] = "false"
 os.environ["VISION_DEVICE"] = "cpu"
 os.environ["VISION_MAX_IMAGE_SIZE"] = "1600"
 

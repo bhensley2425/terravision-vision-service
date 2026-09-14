@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from typing import Any
 import math
 
+import cv2
 import numpy as np
 
 from app.models import (
@@ -31,6 +32,413 @@ from app.roof_seeding import (
     ImageBounds,
     build_panel_seeded_roof_planes,
 )
+from app.roof_seeding.google_metadata import (
+    build_segment_metadata_lookup,
+)
+from app.obstruction_intelligence import (
+    RoofObjectEngineConfig,
+    build_roof_object_intelligence,
+)
+
+
+def _refined_building_polygon_from_panel_planes(
+    roof_planes: Sequence[Any],
+    *,
+    image_width: int,
+    image_height: int,
+    simplify_epsilon_ratio: float = 0.012,
+    minimum_component_ratio: float = 0.03,
+    bridge_kernel_size: int = 5,
+) -> tuple[list[list[float]], float, dict[str, Any]]:
+    """
+    Build one installer-facing building footprint from cleaned,
+    panel-seeded SAM2 roof-plane polygons.
+
+    This intentionally replaces the broad whole-image roof candidate only
+    when panel-seeded extraction succeeds.
+
+    Flow:
+
+        cleaned panel-seeded polygons
+            -> raster union
+            -> remove tiny detached fragments
+            -> close narrow segmentation gaps
+            -> retain primary connected building
+            -> simplify contour
+    """
+
+    if image_width <= 0 or image_height <= 0:
+        return [], 0.0, {
+            "reason": "invalid_image_dimensions",
+        }
+
+    union_mask = np.zeros(
+        (image_height, image_width),
+        dtype=np.uint8,
+    )
+
+    valid_polygon_count = 0
+
+    for plane in roof_planes:
+        polygon = getattr(
+            plane,
+            "pixel_polygon",
+            None,
+        )
+
+        if not isinstance(polygon, list) or len(polygon) < 3:
+            continue
+
+        points = np.asarray(
+            polygon,
+            dtype=np.float64,
+        )
+
+        if points.ndim != 2 or points.shape[1] != 2:
+            continue
+
+        points[:, 0] = np.clip(
+            np.rint(points[:, 0]),
+            0,
+            image_width - 1,
+        )
+        points[:, 1] = np.clip(
+            np.rint(points[:, 1]),
+            0,
+            image_height - 1,
+        )
+
+        cv2.fillPoly(
+            union_mask,
+            [points.astype(np.int32)],
+            1,
+        )
+
+        valid_polygon_count += 1
+
+    raw_union_pixels = int(
+        np.count_nonzero(union_mask)
+    )
+
+    if raw_union_pixels == 0:
+        return [], 0.0, {
+            "reason": "no_valid_panel_seeded_polygons",
+            "valid_polygon_count": valid_polygon_count,
+        }
+
+    kernel_size = max(
+        int(bridge_kernel_size),
+        1,
+    )
+
+    if kernel_size % 2 == 0:
+        kernel_size += 1
+
+    kernel = cv2.getStructuringElement(
+        cv2.MORPH_ELLIPSE,
+        (kernel_size, kernel_size),
+    )
+
+    # Join only small gaps between roof sections.
+    joined = cv2.morphologyEx(
+        union_mask,
+        cv2.MORPH_CLOSE,
+        kernel,
+        iterations=1,
+    )
+
+    component_count, labels, stats, _ = (
+        cv2.connectedComponentsWithStats(
+            joined,
+            connectivity=8,
+        )
+    )
+
+    component_areas = {
+        label: int(
+            stats[label, cv2.CC_STAT_AREA]
+        )
+        for label in range(1, component_count)
+    }
+
+    largest_component_area = max(
+        component_areas.values(),
+        default=0,
+    )
+
+    minimum_component_area = max(
+        25,
+        int(
+            round(
+                largest_component_area
+                * minimum_component_ratio
+            )
+        ),
+    )
+
+    retained_labels = {
+        label
+        for label, area in component_areas.items()
+        if area >= minimum_component_area
+    }
+
+    if not retained_labels and component_areas:
+        retained_labels = {
+            max(
+                component_areas,
+                key=component_areas.get,
+            )
+        }
+
+    retained = np.isin(
+        labels,
+        list(retained_labels),
+    ).astype(np.uint8)
+
+    # A single authoritative building polygon is required by the current
+    # frontend contract. Prefer the largest retained connected component.
+    contours, _ = cv2.findContours(
+        retained,
+        cv2.RETR_EXTERNAL,
+        cv2.CHAIN_APPROX_NONE,
+    )
+
+    if not contours:
+        return [], 0.0, {
+            "reason": "no_contour_after_component_filtering",
+            "valid_polygon_count": valid_polygon_count,
+        }
+
+    contour = max(
+        contours,
+        key=cv2.contourArea,
+    )
+
+    area_pixels = float(
+        cv2.contourArea(contour)
+    )
+
+    perimeter = float(
+        cv2.arcLength(
+            contour,
+            True,
+        )
+    )
+
+    epsilon = max(
+        perimeter * simplify_epsilon_ratio,
+        1.0,
+    )
+
+    simplified = cv2.approxPolyDP(
+        contour,
+        epsilon,
+        True,
+    )
+
+    points = simplified.reshape(-1, 2)
+
+    if len(points) < 3:
+        return [], 0.0, {
+            "reason": "simplified_contour_invalid",
+            "valid_polygon_count": valid_polygon_count,
+        }
+
+    polygon = [
+        [float(x), float(y)]
+        for x, y in points
+    ]
+
+    if polygon[0] != polygon[-1]:
+        polygon.append(
+            polygon[0].copy()
+        )
+
+    retained_pixels = int(
+        np.count_nonzero(retained)
+    )
+
+    diagnostics = {
+        "method": "panel_seeded_plane_union_v1",
+        "valid_polygon_count": valid_polygon_count,
+        "raw_union_pixels": raw_union_pixels,
+        "retained_pixels": retained_pixels,
+        "component_count_before_filter": max(
+            component_count - 1,
+            0,
+        ),
+        "retained_component_count": len(
+            retained_labels
+        ),
+        "raw_contour_vertices": int(
+            len(contour)
+        ),
+        "simplified_vertices": int(
+            len(points)
+        ),
+        "simplification_ratio": round(
+            (
+                1.0
+                - len(points) / len(contour)
+            )
+            if len(contour)
+            else 0.0,
+            4,
+        ),
+    }
+
+    return polygon, area_pixels, diagnostics
+
+
+def _panel_seeded_boundary_confidence(
+    roof_planes: Sequence[Any],
+) -> float | None:
+    scores: list[float] = []
+
+    for plane in roof_planes:
+        score = getattr(
+            plane,
+            "plane_confidence",
+            None,
+        )
+
+        if score is None:
+            score = getattr(
+                plane,
+                "sam_score",
+                None,
+            )
+
+        if score is None:
+            continue
+
+        try:
+            scores.append(
+                min(
+                    max(float(score), 0.0),
+                    1.0,
+                )
+            )
+        except (TypeError, ValueError):
+            continue
+
+    if not scores:
+        return None
+
+    return float(
+        np.median(
+            np.asarray(
+                scores,
+                dtype=np.float64,
+            )
+        )
+    )
+
+
+
+class _ObjectAssignmentRoofPlane:
+    """Adapter exposing extracted SAM2 planes to object assignment."""
+
+    def __init__(
+        self,
+        *,
+        plane_id: str,
+        polygon: list[list[float]],
+    ) -> None:
+        self.id = plane_id
+        self.polygon = polygon
+
+
+def _pixel_object_polygon_to_geographic(
+    polygon_pixels: list[list[float]],
+    *,
+    image_width: int,
+    image_height: int,
+    west: float,
+    south: float,
+    east: float,
+    north: float,
+) -> list[list[float]]:
+    """Convert an object polygon from image pixels to [lng, lat]."""
+
+    if (
+        image_width <= 0
+        or image_height <= 0
+        or len(polygon_pixels) < 3
+    ):
+        return []
+
+    longitude_span = east - west
+    latitude_span = north - south
+
+    geographic: list[list[float]] = []
+
+    for point in polygon_pixels:
+        if len(point) < 2:
+            continue
+
+        x = float(point[0])
+        y = float(point[1])
+
+        longitude = (
+            west
+            + (x / image_width) * longitude_span
+        )
+
+        latitude = (
+            north
+            - (y / image_height) * latitude_span
+        )
+
+        geographic.append(
+            [
+                float(longitude),
+                float(latitude),
+            ]
+        )
+
+    if (
+        geographic
+        and geographic[0] != geographic[-1]
+    ):
+        geographic.append(
+            geographic[0].copy()
+        )
+
+    return geographic
+
+
+def _serialise_roof_object(
+    roof_object: Any,
+    *,
+    image_width: int,
+    image_height: int,
+    west: float,
+    south: float,
+    east: float,
+    north: float,
+) -> dict[str, Any]:
+    value = roof_object.as_dict()
+
+    polygon_pixels = (
+        value.get("polygon_pixels")
+        or []
+    )
+
+    value["polygon_geographic"] = (
+        _pixel_object_polygon_to_geographic(
+            polygon_pixels,
+            image_width=image_width,
+            image_height=image_height,
+            west=west,
+            south=south,
+            east=east,
+            north=north,
+        )
+    )
+
+    return value
+
 
 
 ROOF_INTELLIGENCE_CONTRACT_VERSION = "roof-intelligence-v1"
@@ -820,6 +1228,7 @@ def build_roof_intelligence(
     metres_per_pixel_y: float | None = None,
     image: Any | None = None,
     solar_potential: dict[str, Any] | None = None,
+    detector: Any | None = None,
     segmenter: Any | None = None,
     image_bounds_west: float | None = None,
     image_bounds_south: float | None = None,
@@ -949,6 +1358,17 @@ def build_roof_intelligence(
         )
     )
 
+    result.roof_object_metadata.update(
+        {
+            "engine": "obstruction_intelligence_v1",
+            "executed": False,
+            "detector_available": detector is not None,
+            "segmenter_available": segmenter is not None,
+            "image_available": image is not None,
+            "bounds_available": bounds_available,
+        }
+    )
+
     result.panel_seeded_metadata.update(
         {
             "engine": "panel_seeded_sam2_v1",
@@ -1004,42 +1424,222 @@ def build_roof_intelligence(
                 )
             )
 
-            result.panel_seeded_roof_planes = [
-                {
-                    "segment_index": (
-                        plane.segment_index
-                    ),
-                    "panel_count": (
-                        plane.panel_count
-                    ),
-                    "pixel_polygon": (
-                        plane.pixel_polygon
-                    ),
-                    "geographic_polygon": (
-                        plane.geographic_polygon
-                    ),
-                    "sam_score": (
-                        round(plane.sam_score, 4)
-                        if plane.sam_score is not None
+            metadata_lookup = (
+                build_segment_metadata_lookup(
+                    solar_potential
+                )
+            )
+
+            planes = []
+
+            for plane in panel_seeded_result.roof_planes:
+
+                metadata = metadata_lookup.get(
+                    plane.segment_index
+                )
+
+                planes.append(
+                    {
+                        "segment_index": (
+                            plane.segment_index
+                        ),
+                        "panel_count": (
+                            plane.panel_count
+                        ),
+                        "pixel_polygon": (
+                            plane.pixel_polygon
+                        ),
+                        "geographic_polygon": (
+                            plane.geographic_polygon
+                        ),
+                        "sam_score": (
+                            round(
+                                plane.sam_score,
+                                4,
+                            )
+                            if plane.sam_score
+                            is not None
+                            else None
+                        ),
+                        "area_pixels": round(
+                            plane.area_pixels,
+                            2,
+                        ),
+                        "geometry_source": (
+                            plane.geometry_source
+                        ),
+                        "pitch_degrees": (
+                            metadata.pitch_degrees
+                            if metadata
+                            else None
+                        ),
+                        "azimuth_degrees": (
+                            metadata.azimuth_degrees
+                            if metadata
+                            else None
+                        ),
+                        "usable_area_m2": (
+                            metadata.usable_area_m2
+                            if metadata
+                            else None
+                        ),
+                        "ground_area_m2": (
+                            metadata.ground_area_m2
+                            if metadata
+                            else None
+                        ),
+                        "annual_flux": (
+                            metadata.yearly_flux_kwh_kw
+                            if metadata
+                            else None
+                        ),
+                        "google_confidence": (
+                            metadata.google_confidence
+                            if metadata
+                            else None
+                        ),
+                    }
+                )
+
+            result.panel_seeded_roof_planes = planes
+
+            (
+                refined_polygon,
+                refined_area_pixels,
+                boundary_diagnostics,
+            ) = _refined_building_polygon_from_panel_planes(
+                panel_seeded_result.roof_planes,
+                image_width=image_width,
+                image_height=image_height,
+            )
+
+            boundary_confidence = (
+                _panel_seeded_boundary_confidence(
+                    panel_seeded_result.roof_planes
+                )
+            )
+
+            if refined_polygon:
+                refined_area_m2 = None
+
+                if (
+                    metres_per_pixel_x is not None
+                    and metres_per_pixel_y is not None
+                ):
+                    refined_area_m2 = (
+                        refined_area_pixels
+                        * metres_per_pixel_x
+                        * metres_per_pixel_y
+                    )
+
+                rounded_confidence = (
+                    round(boundary_confidence, 4)
+                    if boundary_confidence is not None
+                    else result.confidence
+                )
+
+                result.roof_polygon = RoofPolygon(
+                    polygon=refined_polygon,
+                    area_m2=(
+                        round(refined_area_m2, 4)
+                        if refined_area_m2 is not None
                         else None
                     ),
-                    "area_pixels": round(
-                        plane.area_pixels,
-                        2,
+                    confidence=rounded_confidence,
+                )
+
+                result.roof_planes = [
+                    RoofPlane(
+                        id="roof-plane-1",
+                        polygon=refined_polygon,
+                        area_m2=(
+                            round(refined_area_m2, 4)
+                            if refined_area_m2 is not None
+                            else None
+                        ),
+                        usable_area_m2=(
+                            round(refined_area_m2, 4)
+                            if refined_area_m2 is not None
+                            else None
+                        ),
+                        slope_degrees=None,
+                        azimuth_degrees=None,
+                        obstruction_overlap_m2=0.0,
+                        confidence=rounded_confidence,
+                    )
+                ]
+
+                result.confidence = rounded_confidence
+                result.status = "partial"
+
+                result.statistics = RoofStatistics(
+                    total_area_m2=(
+                        round(refined_area_m2, 4)
+                        if refined_area_m2 is not None
+                        else None
                     ),
-                    "contour_vertices": (
-                        plane.contour_vertices
+                    usable_area_m2=(
+                        round(refined_area_m2, 4)
+                        if refined_area_m2 is not None
+                        else None
                     ),
-                    "simplified_vertices": (
-                        plane.simplified_vertices
+                    obstruction_overlap_m2=(
+                        0.0
+                        if refined_area_m2 is not None
+                        else None
                     ),
-                    "geometry_source": (
-                        plane.geometry_source
+                    usable_area_ratio=(
+                        1.0
+                        if refined_area_m2 is not None
+                        else None
                     ),
-                }
-                for plane
-                in panel_seeded_result.roof_planes
-            ]
+                )
+
+                result.provenance = RoofProvenance(
+                    source="terravision-vision-service",
+                    method="panel_seeded_plane_union_v1",
+                    model_id=getattr(
+                        segmenter,
+                        "model_id",
+                        None,
+                    ),
+                    model_version=None,
+                    contract_version=(
+                        ROOF_INTELLIGENCE_CONTRACT_VERSION
+                    ),
+                    generated_at=_generated_at(),
+                )
+
+                result.panel_seeded_metadata[
+                    "authoritative_boundary"
+                ] = True
+
+                result.panel_seeded_metadata[
+                    "boundary_diagnostics"
+                ] = boundary_diagnostics
+
+                result.warnings = [
+                    warning
+                    for warning in result.warnings
+                    if "Roof boundary was derived" not in warning
+                ]
+
+                result.warnings.insert(
+                    0,
+                    (
+                        "Roof boundary was refined from the union "
+                        "of cleaned Google-panel-seeded SAM2 roof "
+                        "plane polygons."
+                    ),
+                )
+            else:
+                result.panel_seeded_metadata[
+                    "authoritative_boundary"
+                ] = False
+
+                result.panel_seeded_metadata[
+                    "boundary_diagnostics"
+                ] = boundary_diagnostics
 
             result.panel_seeded_metadata.update(
                 {
@@ -1058,6 +1658,108 @@ def build_roof_intelligence(
                     ),
                 }
             )
+
+            if detector is not None:
+                try:
+                    assignment_planes = [
+                        _ObjectAssignmentRoofPlane(
+                            plane_id=(
+                                f"google-segment-"
+                                f"{plane.segment_index}"
+                            ),
+                            polygon=plane.pixel_polygon,
+                        )
+                        for plane
+                        in panel_seeded_result.roof_planes
+                        if plane.pixel_polygon
+                    ]
+
+                    object_result = (
+                        build_roof_object_intelligence(
+                            image=image_array,
+                            detector=detector,
+                            segmenter=segmenter,
+                            config=RoofObjectEngineConfig(
+                                confidence_threshold=0.20,
+                                minimum_area_pixels=16.0,
+                                maximum_area_ratio=0.20,
+                                enable_segmentation=(
+                                    segmenter is not None
+                                ),
+                                enable_plane_assignment=True,
+                                minimum_plane_overlap_ratio=0.10,
+                            ),
+                            roof_planes=assignment_planes,
+                            metres_per_pixel_x=(
+                                metres_per_pixel_x
+                            ),
+                            metres_per_pixel_y=(
+                                metres_per_pixel_y
+                            ),
+                        )
+                    )
+
+                    result.roof_objects = [
+                        _serialise_roof_object(
+                            roof_object,
+                            image_width=image_width,
+                            image_height=image_height,
+                            west=west,
+                            south=south,
+                            east=east,
+                            north=north,
+                        )
+                        for roof_object
+                        in object_result.objects
+                    ]
+
+                    result.roof_object_metadata.update(
+                        {
+                            "executed": True,
+                            "failed": False,
+                            "object_count": (
+                                object_result.object_count
+                            ),
+                            "assigned_count": (
+                                object_result.assigned_count
+                            ),
+                            "unassigned_count": (
+                                object_result.unassigned_count
+                            ),
+                            "counts_by_type": (
+                                object_result.counts_by_type()
+                            ),
+                            "prompt_version": (
+                                object_result.prompt_version
+                            ),
+                            "warnings": list(
+                                object_result.warnings
+                            ),
+                        }
+                    )
+
+                    if object_result.warnings:
+                        result.warnings.extend(
+                            object_result.warnings
+                        )
+
+                except Exception as object_exc:
+                    result.roof_objects = []
+
+                    result.roof_object_metadata.update(
+                        {
+                            "executed": True,
+                            "failed": True,
+                            "error": str(object_exc),
+                            "object_count": 0,
+                        }
+                    )
+
+                    result.warnings.append(
+                        "Rooftop-object detection failed; "
+                        "the roof and Google Solar results "
+                        "were retained."
+                    )
 
         except Exception as exc:
             result.panel_seeded_metadata.update(

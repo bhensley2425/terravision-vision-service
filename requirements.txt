@@ -6,5 +6,4 @@ Pillow==11.3.0
 transformers==4.57.1
 numpy==2.2.6
 huggingface-hub==0.36.2
-
 opencv-python-headless>=4.8,<5

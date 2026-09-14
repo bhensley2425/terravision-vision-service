@@ -448,6 +448,25 @@ class RoofIntelligence(BaseModel):
             "roof-plane engine."
         ),
     )
+    roof_objects: list[
+        dict[str, Any]
+    ] = Field(
+        default_factory=list,
+        description=(
+            "AI-detected installer-relevant rooftop objects such as "
+            "water tanks, AC units, stair rooms, vents and skylights."
+        ),
+    )
+    roof_object_metadata: dict[
+        str,
+        Any,
+    ] = Field(
+        default_factory=dict,
+        description=(
+            "Execution metadata, statistics and warnings from the "
+            "rooftop-object intelligence engine."
+        ),
+    )
     warnings: list[str] = Field(default_factory=list)
 
 

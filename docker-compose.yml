@@ -2,9 +2,51 @@ services:
   vision-service:
     build:
       context: .
+      dockerfile: Dockerfile
+      args:
+        APP_PORT: "8001"
+        TORCH_VERSION: "2.7.1"
+
+    image: terravision-vision-service:local
     container_name: terravision-vision-service
+
     ports:
-      - "8001:8001"
+      - "8002:8001"
+
     env_file:
       - .env
+
+    environment:
+      APP_PORT: "8001"
+      HF_HOME: /models/huggingface
+      HUGGINGFACE_HUB_CACHE: /models/huggingface/hub
+      TRANSFORMERS_CACHE: /models/huggingface/transformers
+      TORCH_HOME: /models/torch
+      XDG_CACHE_HOME: /models/cache
+      VISION_TORCH_THREADS: "${VISION_TORCH_THREADS:-2}"
+
+    volumes:
+      - vision-model-cache:/models
+
     restart: unless-stopped
+
+    init: true
+
+    stop_grace_period: 30s
+
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=8).read()"
+        ]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 5
+
+volumes:
+  vision-model-cache:
+    name: terravision-vision-model-cache

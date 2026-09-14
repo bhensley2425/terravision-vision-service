@@ -170,6 +170,18 @@ class GroundingDinoDetector(BaseDetector):
             prompts
         )
 
+        logger.info(
+            "grounding_dino_prompts",
+            extra={
+                "prompt_count": len(cleaned_prompts),
+                "prompts": cleaned_prompts,
+                "confidence_threshold": (
+                    confidence_threshold
+                ),
+                "text_threshold": self.text_threshold,
+            },
+        )
+
         if not cleaned_prompts:
             return []
 
@@ -196,7 +208,7 @@ class GroundingDinoDetector(BaseDetector):
             .post_process_grounded_object_detection(
                 outputs,
                 inputs.input_ids,
-                box_threshold=confidence_threshold,
+                threshold=confidence_threshold,
                 text_threshold=self.text_threshold,
                 target_sizes=[(height, width)],
             )
@@ -215,6 +227,19 @@ class GroundingDinoDetector(BaseDetector):
             or []
         )
 
+        logger.info(
+            "grounding_dino_raw_results",
+            extra={
+                "box_count": len(boxes),
+                "score_count": len(scores),
+                "label_count": len(labels),
+                "raw_labels": [
+                    str(label)
+                    for label in labels
+                ],
+            },
+        )
+
         detections: list[RawDetection] = []
 
         for box, score, label in zip(
@@ -231,15 +256,37 @@ class GroundingDinoDetector(BaseDetector):
                 score.detach().cpu().item()
             )
 
+            logger.info(
+                "grounding_dino_detection",
+                extra={
+                    "label": str(label),
+                    "confidence": round(
+                        confidence,
+                        6,
+                    ),
+                    "box_pixels": [
+                        round(value, 2)
+                        for value in box_pixels
+                    ],
+                },
+            )
+
             bbox = self._normalise_bbox(
                 box_pixels,
                 width,
                 height,
             )
 
+            resolved_label = str(label).strip()
+
+            if not resolved_label:
+                resolved_label = (
+                    "unclassified roof candidate"
+                )
+
             detections.append(
                 RawDetection(
-                    label=str(label),
+                    label=resolved_label,
                     confidence=round(
                         confidence,
                         6,
